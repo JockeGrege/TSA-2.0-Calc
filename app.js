@@ -2149,8 +2149,13 @@ async function removeViewerEmail(idx) {
   }
 }
 
+// The public website, where share links must point. Inside the Android app the page's own address is
+// https://localhost/, which only exists on the phone itself.
+const WEB_APP_URL = 'https://jockegrege.github.io/TSA-2.0-Calc/';
+
 function copyShareLink() {
-  const link = `${location.origin}${location.pathname}?shareUid=${state.user.uid}&shareProfile=${state.editing.profileId}`;
+  const base = IS_NATIVE ? WEB_APP_URL : `${location.origin}${location.pathname}`;
+  const link = `${base}?shareUid=${state.user.uid}&shareProfile=${state.editing.profileId}`;
   navigator.clipboard.writeText(link).then(
     () => showToast('Link copied'),
     () => showToast(link)
