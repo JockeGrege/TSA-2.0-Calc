@@ -3,6 +3,9 @@
  * Based on The Strength Athlete Intermediate Approach 2.0
  */
 
+// Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
+const APP_VERSION = '1.0.1';
+
 // ========== DATA ==========
 const RPE_CHART = {
   "10":   [1.0, 0.955, 0.922, 0.892, 0.863, 0.837, 0.811, 0.786, 0.762, 0.739, 0.707, 0.68],
@@ -939,7 +942,8 @@ function renderHome() {
   html += `
     <p class="note" style="margin-top:24px;text-align:center;">
       Program by The Strength Athlete (Bryce Lewis)<br>
-      Rebuilt as web MVP · Synced to your account
+      Rebuilt as web MVP · Synced to your account<br>
+      <span style="opacity:0.7;">v${APP_VERSION}</span>
     </p>
   `;
 
