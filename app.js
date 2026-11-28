@@ -783,10 +783,10 @@ const sharedBannerText = document.getElementById('shared-banner-text');
 // ========== THEME ==========
 // Two color themes, defined in styles.css: Blue (the original) and Anvil (gold on deep black). The choice is stored
 // on the device (applied by an inline script in index.html before the first paint, so there's no flash) and on the
-// account, so the website and the Android app follow each other. Change DEFAULT_THEME to make Anvil the default
-// for anyone who hasn't chosen.
-const THEMES = { blue: 'Blue', anvil: 'Anvil' };
-const DEFAULT_THEME = 'blue';
+// account, so the website and the Android app follow each other. DEFAULT_THEME applies to anyone who hasn't chosen;
+// keep it in sync with the inline script in index.html.
+const THEMES = { anvil: 'Anvil', blue: 'Blue' };
+const DEFAULT_THEME = 'anvil';
 const THEME_STORAGE_KEY = 'anvil-theme';
 
 function currentTheme() {
@@ -1447,7 +1447,7 @@ function renderProfiles() {
     `;
   }
 
-  html += `
+  const themeSection = `
     <div class="card-title" style="margin-top:20px;">Theme</div>
     <div class="theme-options" role="radiogroup" aria-label="Theme">
       ${Object.entries(THEMES).map(([id, label]) => `
@@ -1467,7 +1467,8 @@ function renderProfiles() {
     <button class="btn btn-secondary btn-block mt-2" onclick="openDuplicateProfileModal()">Duplicate Current Profile</button>
     <button class="btn btn-secondary btn-block mt-2" onclick="openManageBlueprintsModal()">Manage Blueprints</button>
     <button class="btn btn-secondary btn-block mt-2" onclick="importProfileHandler()">Import Profile from File</button>
-    <button class="btn btn-secondary btn-block mt-2" onclick="signOutHandler()">Sign Out</button>
+    ${themeSection}
+    <button class="btn btn-secondary btn-block mt-4" onclick="signOutHandler()">Sign Out</button>
   `;
   mainEl.innerHTML = html;
 }

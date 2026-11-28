@@ -43,14 +43,14 @@
 :root[data-theme="anvil"] {
   --bg: #0f0f0f;
   --bg-card: #1a1a1a;
-  --bg-elevated: #3d2a1f;
+  --bg-elevated: #2b2826;   /* warm charcoal: secondary buttons, chips, toasts */
   --bg-input: #0f0f0f;
   --text: #f5f2ed;
   --text-muted: #a8a8a8;
   --text-dim: #76716b;
   --accent: #d4af37;
   --accent-dim: #c9a43a;
-  --border: #2e2925;
+  --border: #2f2c29;
   --accent-rgb: 212 175 55;
   --muted-rgb: 168 168 168;
   --accent-hover: #e89c2f;
@@ -230,7 +230,7 @@ html, body {
 .theme-swatch-blue span:nth-child(2) { background: #1e293b; }
 .theme-swatch-blue span:nth-child(3) { background: #22d3ee; }
 .theme-swatch-anvil span:nth-child(1) { background: #0f0f0f; }
-.theme-swatch-anvil span:nth-child(2) { background: #3d2a1f; }
+.theme-swatch-anvil span:nth-child(2) { background: #2b2826; }
 .theme-swatch-anvil span:nth-child(3) { background: linear-gradient(180deg, #d4af37, #e89c2f); }
 
 .auth-busy {

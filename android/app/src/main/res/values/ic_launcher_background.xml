@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#0F172A</color>
+    <!-- Launch screen and window behind the app: the default (Anvil) theme's background. -->
+    <color name="app_background">#0F0F0F</color>
 </resources>
