@@ -1712,6 +1712,19 @@ function resetNavigationToRoot() {
   }
 }
 
+// Android app: Capacitor's default back handling walks the WebView's own history, which can hold more entries
+// than the app's back-stack, so back on Home didn't leave the app. Handle the button explicitly with the same
+// actions as the on-screen controls, and on Home (or sign-in) send the app to the background like other apps do,
+// which also keeps it warm for a faster reopen.
+if (IS_NATIVE) {
+  const NativeApp = window.Capacitor.registerPlugin('App');
+  NativeApp.addListener('backButton', () => {
+    if (!document.getElementById('modal-overlay').classList.contains('hidden')) closeModal();
+    else if (state.view !== 'home' && state.view !== 'auth') goBack();
+    else NativeApp.minimizeApp();
+  });
+}
+
 window.addEventListener('popstate', () => {
   if (suppressPopstate) { suppressPopstate = false; return; }
   if (!document.getElementById('modal-overlay').classList.contains('hidden')) {
