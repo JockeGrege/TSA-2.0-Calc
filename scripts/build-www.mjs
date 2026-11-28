@@ -41,6 +41,42 @@ for (const f of SDK_FILES) {
 }
 writeFileSync(join(out, 'firebase-init.js'), init.replaceAll(CDN, './vendor/firebase/'));
 
+// Google Fonts: bundle the stylesheet and font files too, so first paint never waits on fonts.googleapis.com.
+// The stylesheet URL is read from index.html, so changing fonts there carries over automatically.
+const FONT_CSS_LINK = /<link href="(https:\/\/fonts\.googleapis\.com\/css2\?[^"]+)" rel="stylesheet" \/>/;
+const FONT_PRECONNECTS = /\s*<link rel="preconnect" href="https:\/\/fonts\.(googleapis|gstatic)\.com"[^>]*\/>/g;
+let page = readFileSync(join(out, 'index.html'), 'utf8');
+const fontLink = page.match(FONT_CSS_LINK);
+if (fontLink) {
+  const fontCache = join(root, '.cache', 'fonts');
+  mkdirSync(fontCache, { recursive: true });
+  mkdirSync(join(out, 'fonts'), { recursive: true });
+  const cssUrl = fontLink[1].replaceAll('&amp;', '&');
+  const cssCacheFile = join(fontCache, Buffer.from(cssUrl).toString('base64url').slice(-80) + '.css');
+  if (!existsSync(cssCacheFile)) {
+    // Google serves woff2 only to browsers it recognises.
+    const res = await fetch(cssUrl, { headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36' } });
+    if (!res.ok) throw new Error(`Downloading ${cssUrl} failed: ${res.status}`);
+    writeFileSync(cssCacheFile, await res.text());
+  }
+  let css = readFileSync(cssCacheFile, 'utf8');
+  for (const url of new Set(css.match(/https:\/\/fonts\.gstatic\.com\/[^)]+/g) || [])) {
+    const name = url.split('/').slice(-3).join('-');
+    const cached = join(fontCache, name);
+    if (!existsSync(cached)) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Downloading ${url} failed: ${res.status}`);
+      writeFileSync(cached, Buffer.from(await res.arrayBuffer()));
+    }
+    cpSync(cached, join(out, 'fonts', name));
+    css = css.replaceAll(url, `./${name}`);
+  }
+  writeFileSync(join(out, 'fonts', 'fonts.css'), css);
+  page = page.replace(fontLink[0], '<link href="fonts/fonts.css" rel="stylesheet" />').replace(FONT_PRECONNECTS, '');
+  writeFileSync(join(out, 'index.html'), page);
+}
+if (page.includes('fonts.googleapis.com/css')) throw new Error('index.html loads Google Fonts in a way FONT_CSS_LINK no longer matches; update it in scripts/build-www.mjs');
+
 // Capacitor's JS runtime gives the page window.Capacitor.registerPlugin (there's no bundler to import it).
 // It must load before app.js and firebase-init.js, which check window.Capacitor to detect the app.
 cpSync(join(root, 'node_modules', '@capacitor', 'core', 'dist', 'capacitor.js'), join(out, 'capacitor.js'));
@@ -49,4 +85,4 @@ const firstScript = html.indexOf('<script');
 if (firstScript < 0) throw new Error('index.html has no <script> tag to insert capacitor.js before');
 writeFileSync(join(out, 'index.html'), html.slice(0, firstScript) + '<script src="capacitor.js"></script>\n  ' + html.slice(firstScript));
 
-console.log(`www/ built (Firebase SDK ${FIREBASE_VERSION} bundled)`);
+console.log(`www/ built (Firebase SDK ${FIREBASE_VERSION} and fonts bundled)`);
