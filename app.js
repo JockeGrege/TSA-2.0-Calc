@@ -1961,10 +1961,17 @@ function subscribeToProfile(profileId) {
   return firstSnapshot;
 }
 
+// Confirms which profile is now active, by name (also when the tapped profile was already active).
+function showSwitchedToast(profileId) {
+  const p = state.profiles.find((x) => x.id === profileId);
+  showToast(`Switched to: ${p ? p.name : 'profile'}`);
+}
+
 async function switchProfile(profileId) {
   if (profileId === state.profileId) {
     state.view = 'home';
     render();
+    showSwitchedToast(profileId);
     return;
   }
   try {
@@ -1978,7 +1985,7 @@ async function switchProfile(profileId) {
     await subscribeToProfile(profileId);
     state.view = 'home';
     render();
-    showToast('Switched profile');
+    showSwitchedToast(profileId);
   } catch (e) {
     console.error('Failed to switch profile', e);
     showToast('Could not switch profile. Please try again.');
