@@ -2,7 +2,7 @@
   "appId": "com.anvilstrength.app",
   "appName": "Anvil",
   "webDir": "www",
-  "backgroundColor": "#0f172a",
+  "backgroundColor": "#0f0f0f",
   "plugins": {
     "FirebaseAuthentication": {
       "skipNativeAuth": true,

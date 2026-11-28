@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'tsa-shell-v49';
+const CACHE_VERSION = 'tsa-shell-v50';
 
 const APP_SHELL = [
   './',
@@ -12,6 +12,7 @@ const APP_SHELL = [
   './assets/anvil-header.svg',
   './assets/anvil-logo.svg',
   './assets/anvil-mark.svg',
+  './assets/anvil-mark-gold.svg',
   './assets/favicon-32.png',
   './assets/apple-touch-icon.png',
   './assets/icon-192.png',

@@ -4,10 +4,10 @@
  */
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 // True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
 const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
-const HEADER_BRAND = '<img class="header-brand" src="assets/anvil-header.svg" alt="Anvil" />';
+const HEADER_BRAND = '<span class="header-brand" role="img" aria-label="Anvil"></span>';
 
 // ========== DATA ==========
 const RPE_CHART = {
@@ -151,6 +151,7 @@ const state = {
   profileId: null,
   profiles: [], // [{ id, name }]
   profileUnsubscribe: null,
+  userDocUnsubscribe: null, // live account settings (theme)
   syncStatus: 'synced', // 'synced' | 'syncing' | 'offline' | 'error'
 
   // Read-only coach view: set when opening a ?shareUid=&shareProfile= link.
@@ -779,6 +780,48 @@ const bottomNav = document.getElementById('bottom-nav');
 const sharedBanner = document.getElementById('shared-banner');
 const sharedBannerText = document.getElementById('shared-banner-text');
 
+// ========== THEME ==========
+// Two color themes, defined in styles.css: Blue (the original) and Anvil (gold on deep black). The choice is stored
+// on the device (applied by an inline script in index.html before the first paint, so there's no flash) and on the
+// account, so the website and the Android app follow each other. DEFAULT_THEME applies to anyone who hasn't chosen;
+// keep it in sync with the inline script in index.html.
+const THEMES = { anvil: 'Anvil', blue: 'Blue' };
+const DEFAULT_THEME = 'anvil';
+const THEME_STORAGE_KEY = 'anvil-theme';
+
+function currentTheme() {
+  const t = document.documentElement.dataset.theme;
+  return t in THEMES ? t : DEFAULT_THEME;
+}
+
+function applyTheme(theme) {
+  if (!(theme in THEMES)) theme = DEFAULT_THEME;
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem(THEME_STORAGE_KEY, theme); } catch (e) { /* storage unavailable: theme lasts this session */ }
+  // Browser UI / status bar color follows the theme's background.
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+}
+
+function setThemeHandler(theme) {
+  if (theme === currentTheme()) return;
+  applyTheme(theme);
+  if (state.user) window.Firebase.setTheme(state.user.uid, theme);
+  render();
+  showToast(`Theme: ${THEMES[theme]}`);
+}
+
+function stopWatchingUserDoc() {
+  if (state.userDocUnsubscribe) {
+    state.userDocUnsubscribe();
+    state.userDocUnsubscribe = null;
+  }
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
 function showToast(msg, duration = 2000) {
   const toast = document.getElementById('toast');
   toast.textContent = msg;
@@ -864,6 +907,18 @@ function renderHome() {
   const mainTrackedIds = !trackSbd ? Object.keys(state.trackedLifts || {}).filter((id) => state.trackedLifts[id].isMain) : [];
 
   let html = '';
+  // Which profile you're training in, always visible; tap to change it. The read-only coach view names the
+  // profile in its own banner instead.
+  const activeProfile = !state.readOnly && state.profiles.find((p) => p.id === state.profileId);
+  if (activeProfile) {
+    html += `
+      <button class="active-profile" onclick="goProfiles()" aria-label="Active profile: ${escapeHtml(activeProfile.name)}. Change profile">
+        <span class="active-profile-label">Profile</span>
+        <span class="active-profile-name">${escapeHtml(activeProfile.name)}</span>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+      </button>
+    `;
+  }
   if (trackSbd) {
     if (hasMaxes) {
       html += `
@@ -1310,7 +1365,7 @@ function renderWarmupTableRows(scheme, targetWeight, week, dayIdx, exIdx) {
 function renderAuth() {
   const isSignup = state.authMode === 'signup';
   let html = `
-    <img class="auth-logo" src="assets/anvil-logo.svg" alt="Anvil" />
+    <div class="auth-logo" role="img" aria-label="Anvil"></div>
     <div class="card">
       <p class="note" style="margin-bottom:16px;">${isSignup ? 'Create an account to sync your data across devices.' : 'Sign in to sync your training data across devices.'}</p>
       <div class="form-group">
@@ -1341,7 +1396,7 @@ function renderProfileRow(p) {
   return `
       <div class="week-item${active ? ' week-item-active' : ''}" onclick="switchProfile('${p.id}')">
         <div class="week-info week-info-flex">
-          <h3>${p.name}</h3>
+          <h3>${escapeHtml(p.name)}</h3>
           ${active ? '<span class="badge badge-accent">Active</span>' : ''}
         </div>
         <button class="btn-icon" style="width:32px;height:32px;flex:none;" onclick="event.stopPropagation();openRenameProfileModal('${p.id}')" title="Rename">
@@ -1392,6 +1447,18 @@ function renderProfiles() {
     `;
   }
 
+  const themeSection = `
+    <div class="card-title" style="margin-top:20px;">Theme</div>
+    <div class="theme-options" role="radiogroup" aria-label="Theme">
+      ${Object.entries(THEMES).map(([id, label]) => `
+        <button class="theme-option${currentTheme() === id ? ' theme-option-active' : ''}" role="radio" aria-checked="${currentTheme() === id}" onclick="setThemeHandler('${id}')">
+          <span class="theme-swatch theme-swatch-${id}"><span></span><span></span><span></span></span>
+          <span class="theme-option-label">${label}${id === DEFAULT_THEME ? ' <span class="theme-default">(default)</span>' : ''}</span>
+        </button>
+      `).join('')}
+    </div>
+  `;
+
   html += `
     <button class="btn btn-primary btn-block mt-4" onclick="openNewProfileModal()">+ New Profile</button>
     <p class="note" style="margin:4px 0 12px;">Creates the original TSA program with Squat/Bench/Deadlift tracking.</p>
@@ -1400,7 +1467,8 @@ function renderProfiles() {
     <button class="btn btn-secondary btn-block mt-2" onclick="openDuplicateProfileModal()">Duplicate Current Profile</button>
     <button class="btn btn-secondary btn-block mt-2" onclick="openManageBlueprintsModal()">Manage Blueprints</button>
     <button class="btn btn-secondary btn-block mt-2" onclick="importProfileHandler()">Import Profile from File</button>
-    <button class="btn btn-secondary btn-block mt-2" onclick="signOutHandler()">Sign Out</button>
+    ${themeSection}
+    <button class="btn btn-secondary btn-block mt-4" onclick="signOutHandler()">Sign Out</button>
   `;
   mainEl.innerHTML = html;
 }
@@ -1914,6 +1982,7 @@ async function handleGoogleSignIn() {
 }
 
 async function signOutHandler() {
+  stopWatchingUserDoc();
   if (state.profileUnsubscribe) {
     state.profileUnsubscribe();
     state.profileUnsubscribe = null;
@@ -1999,7 +2068,7 @@ function openProfileNameModal(mode, title, prefill, id) {
   document.getElementById('modal-body').innerHTML = `
     <div class="form-group">
       <label>Name</label>
-      <input type="text" id="profile-name" placeholder="e.g. Block B - higher reps" value="${prefill || ''}" />
+      <input type="text" id="profile-name" placeholder="e.g. Block B - higher reps" value="${escapeHtml(prefill || '')}" />
     </div>
   `;
   openModalOverlay();
@@ -2024,7 +2093,7 @@ async function openNewProfileModal() {
       <label>Start from</label>
       <select id="new-profile-blueprint">
         <option value="__default__">Original TSA-Default</option>
-        ${blueprints.map((b) => `<option value="${b.id}">${b.name}</option>`).join('')}
+        ${blueprints.map((b) => `<option value="${b.id}">${escapeHtml(b.name)}</option>`).join('')}
       </select>
     </div>
   `;
@@ -2465,7 +2534,7 @@ async function openResetToBlueprintModal(profileId) {
       <div class="plate-list">
         ${blueprints.length === 0 ? '<p class="note">No blueprints yet — save one via "Save as Blueprint" first.</p>' : blueprints.map((b) => `
           <div class="plate-list-row" onclick="pickResetBlueprint('${b.id}')">
-            <span>${b.name}</span>
+            <span>${escapeHtml(b.name)}</span>
           </div>
         `).join('')}
       </div>
@@ -2544,7 +2613,7 @@ function renderManageBlueprintsModalBody() {
     <div class="plate-list">
       ${blueprints.length === 0 ? '<p class="note">No blueprints yet — save one from a profile\'s ⋮ menu first.</p>' : blueprints.map((b) => `
         <div class="plate-list-row">
-          <span>${b.name}</span>
+          <span>${escapeHtml(b.name)}</span>
           <button class="btn-icon" style="width:28px;height:28px;flex:none;" onclick="openRenameBlueprintModal('${b.id}')" title="Rename">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
           </button>
@@ -3135,6 +3204,12 @@ function waitForFirebase() {
 async function loadUserProfileContext(uid) {
   const userData = await window.Firebase.ensureUserDoc(uid, state.user.email);
   let profileId = userData.currentProfileId || null;
+  if (userData.theme) applyTheme(userData.theme);
+  // Pick up a theme chosen on another device while this one is open.
+  stopWatchingUserDoc();
+  state.userDocUnsubscribe = window.Firebase.watchUserDoc(uid, (data) => {
+    if (data.theme && data.theme !== currentTheme()) { applyTheme(data.theme); render(); }
+  });
 
   if (!profileId) {
     profileId = await window.Firebase.importLegacyLocalStorageIfNeeded(uid);
@@ -3214,6 +3289,7 @@ function exitSharedView() {
 }
 
 async function init() {
+  applyTheme(currentTheme());
   try {
     const res = await fetch('program_data.json');
     PROGRAM = await res.json();
@@ -3249,6 +3325,7 @@ async function init() {
       } else if (user) {
         await loadUserProfileContext(user.uid);
       } else {
+        stopWatchingUserDoc();
         if (state.profileUnsubscribe) {
           state.profileUnsubscribe();
           state.profileUnsubscribe = null;
