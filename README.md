@@ -116,6 +116,8 @@ This app needs its own Firebase project with Authentication and Firestore enable
 
 Startup never waits on the network: profiles come from Firestore's offline cache first, and Firebase Auth's startup account check is skipped (see `firebase-init.js`), so a weak or hanging connection doesn't leave the app on "Loading…".
 
+Actions never wait for the server either: creating, renaming, hiding, duplicating, resetting or deleting a profile, blueprint changes and sharing changes are saved on the device immediately and synced by Firestore in the background (`applyLocally` in `firebase-init.js`). If the server later rejects a change, a toast says so. Reads give the server 1.5 s before falling back to the device's copy. In the Android app, the Google Fonts are bundled too (`scripts/build-www.mjs`), so nothing at startup touches the network.
+
 ## Credits
 - Original program: **The Strength Athlete** (Bryce Lewis) – https://www.thestrengthathlete.com
 - Spreadsheet source: LiftVault.com

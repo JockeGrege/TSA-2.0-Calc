@@ -4,7 +4,7 @@
  */
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 // True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
 const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const HEADER_BRAND = '<img class="header-brand" src="assets/anvil-header.svg" alt="Anvil" />';
@@ -1961,10 +1961,17 @@ function subscribeToProfile(profileId) {
   return firstSnapshot;
 }
 
+// Confirms which profile is now active, by name (also when the tapped profile was already active).
+function showSwitchedToast(profileId) {
+  const p = state.profiles.find((x) => x.id === profileId);
+  showToast(`Switched to: ${p ? p.name : 'profile'}`);
+}
+
 async function switchProfile(profileId) {
   if (profileId === state.profileId) {
     state.view = 'home';
     render();
+    showSwitchedToast(profileId);
     return;
   }
   try {
@@ -1978,7 +1985,7 @@ async function switchProfile(profileId) {
     await subscribeToProfile(profileId);
     state.view = 'home';
     render();
-    showToast('Switched profile');
+    showSwitchedToast(profileId);
   } catch (e) {
     console.error('Failed to switch profile', e);
     showToast('Could not switch profile. Please try again.');
@@ -2162,9 +2169,10 @@ function copyShareLink() {
   );
 }
 
-// Shared tail for actions that change the profile list: re-fetch it, toast, re-render.
+// Shared tail for actions that change the profile list: re-read it, toast, re-render.
+// Read from the device: it already includes the change just made, even offline.
 async function refreshProfilesAndToast(message) {
-  state.profiles = await window.Firebase.listProfiles(state.user.uid);
+  state.profiles = await window.Firebase.listProfiles(state.user.uid, { preferCache: true });
   showToast(message);
   render();
 }
@@ -2382,7 +2390,7 @@ async function resetProfileHandler(profileId) {
   try {
     const uid = state.user.uid;
     const defaults = defaultProfileData();
-    await window.Firebase.saveProfileData(uid, profileId, defaults);
+    await window.Firebase.saveProfileData(uid, profileId, defaults, { waitForServer: false });
 
     if (profileId === state.profileId) {
       state.maxes = defaults.maxes;
@@ -2497,7 +2505,7 @@ async function resetToBlueprintHandler(profileId, blueprintId, blueprintName) {
       weekTitles: bp.weekTitles || {},
       logs: {}
     };
-    await window.Firebase.saveProfileData(uid, profileId, seed);
+    await window.Firebase.saveProfileData(uid, profileId, seed, { waitForServer: false });
 
     if (profileId === state.profileId) {
       state.maxes = seed.maxes;
@@ -2518,9 +2526,9 @@ async function resetToBlueprintHandler(profileId, blueprintId, blueprintName) {
   }
 }
 
-async function openManageBlueprintsModal() {
+async function openManageBlueprintsModal({ preferCache = false } = {}) {
   try {
-    const blueprints = await window.Firebase.listBlueprints(state.user.uid);
+    const blueprints = await window.Firebase.listBlueprints(state.user.uid, { preferCache });
     beginInfoModal({ mode: 'manage-blueprints', blueprints }, 'Manage Blueprints');
     renderManageBlueprintsModalBody();
     openModalOverlay();
@@ -2558,7 +2566,7 @@ async function renameBlueprintHandler(blueprintId, name) {
   try {
     await window.Firebase.renameBlueprint(state.user.uid, blueprintId, name);
     showToast('Blueprint renamed');
-    openManageBlueprintsModal();
+    await openManageBlueprintsModal({ preferCache: true });
   } catch (e) {
     console.error('Failed to rename blueprint', e);
     showToast('Could not rename blueprint. Please try again.');
@@ -2572,7 +2580,7 @@ async function deleteBlueprintHandler(blueprintId) {
   try {
     await window.Firebase.deleteBlueprint(state.user.uid, blueprintId);
     showToast('Blueprint deleted');
-    openManageBlueprintsModal();
+    await openManageBlueprintsModal({ preferCache: true });
   } catch (e) {
     console.error('Failed to delete blueprint', e);
     showToast('Could not delete blueprint. Please try again.');
@@ -2599,7 +2607,7 @@ async function deleteProfileHandler(profileId) {
   try {
     const uid = state.user.uid;
     await window.Firebase.deleteProfile(uid, profileId);
-    state.profiles = await window.Firebase.listProfiles(uid);
+    state.profiles = await window.Firebase.listProfiles(uid, { preferCache: true });
     if (state.profileId === profileId) {
       await switchProfile(state.profiles[0].id);
     } else {
@@ -3226,6 +3234,10 @@ async function init() {
   // Startup keeps waiting either way; this just replaces an endless spinner with an explanation and a way out.
   const slowStartupTimer = setTimeout(showSlowStartupMessage, 15000);
   await waitForFirebase();
+  // Profile and blueprint changes return once saved on the device and sync in the background (see applyLocally in
+  // firebase-init.js), so a change the server later rejects is reported here rather than by the action itself.
+  window.Firebase.onWriteError(() => showToast('A change could not be saved to your account. Please try again.'));
+
   window.Firebase.onAuthChange(async (user) => {
     state.user = user;
     state.authReady = true;

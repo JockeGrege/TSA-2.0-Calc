@@ -91,6 +91,37 @@ const DEFAULT_PROFILE_DATA = {
   }
 };
 
+// ---------- Offline-friendly writes and reads ----------
+// Firestore applies a write to the on-device cache (and to every listener) straight away and syncs it to the server
+// whenever it can. The write's promise only settles once the server confirms, so awaiting it froze the app offline or
+// on a hanging connection. Writes made through applyLocally() return once queued locally; if the server later rejects
+// one (e.g. a rules error), the app is told through onWriteError().
+let writeErrorHandler = null;
+function onWriteError(callback) {
+  writeErrorHandler = callback;
+}
+function applyLocally(serverConfirmation, what) {
+  serverConfirmation.catch((e) => {
+    console.error(`Saving ${what} failed`, e);
+    writeErrorHandler?.(what, e);
+  });
+}
+
+// Server-first reads (getDoc/getDocs) wait up to ~10 s on a hanging connection before Firestore falls back to the
+// cache. Give the server a short head start instead, then use what's on the device if it has anything.
+const SERVER_READ_GRACE_MS = 1500;
+const TIMED_OUT = Symbol("timed out");
+async function readPreferringServer(serverRead, cacheRead, isUsable) {
+  const server = serverRead();
+  server.catch(() => {}); // may lose the race below; its failure is handled (or irrelevant) either way
+  const first = await Promise.race([server, new Promise((r) => setTimeout(() => r(TIMED_OUT), SERVER_READ_GRACE_MS))]);
+  if (first !== TIMED_OUT) return first;
+  const cached = await cacheRead().catch(() => null);
+  return cached && isUsable(cached) ? cached : server;
+}
+const readDoc = (ref) => readPreferringServer(() => getDoc(ref), () => getDocFromCache(ref), (snap) => snap.exists());
+const readDocs = (query, { allowEmpty }) => readPreferringServer(() => getDocs(query), () => getDocsFromCache(query), (snap) => allowEmpty || !snap.empty);
+
 function userDocRef(uid) {
   return doc(db, "users", uid);
 }
@@ -168,19 +199,20 @@ async function ensureUserDoc(uid, email) {
   const snap = await getDoc(ref);
   if (!snap.exists()) {
     const data = { email: email || null, currentProfileId: null, createdAt: serverTimestamp() };
-    await setDoc(ref, data);
+    applyLocally(setDoc(ref, data), "your account");
     return data;
   }
   return snap.data();
 }
 
 async function setCurrentProfileId(uid, profileId) {
-  await setDoc(userDocRef(uid), { currentProfileId: profileId }, { merge: true });
+  applyLocally(setDoc(userDocRef(uid), { currentProfileId: profileId }, { merge: true }), "the selected profile");
 }
 
 async function listProfiles(uid, { preferCache = false } = {}) {
   let snap = preferCache ? await getDocsFromCache(profilesCollectionRef(uid)).catch(() => null) : null;
-  if (!snap || snap.empty) snap = await getDocs(profilesCollectionRef(uid));
+  // An empty list never counts as usable: every account has at least one profile.
+  if (!snap || snap.empty) snap = await readDocs(profilesCollectionRef(uid), { allowEmpty: false });
   const profiles = [];
   snap.forEach((d) => profiles.push({ id: d.id, name: d.data().name || "Untitled", hidden: !!d.data().hidden }));
   return profiles;
@@ -195,42 +227,50 @@ async function createProfile(uid, name, seedData) {
     ...DEFAULT_PROFILE_DATA,
     ...(seedData || {})
   };
-  await setDoc(ref, data);
+  applyLocally(setDoc(ref, data), "the new profile");
   return ref.id;
 }
 
 async function renameProfile(uid, profileId, name) {
-  await setDoc(profileDocRef(uid, profileId), { name, updatedAt: serverTimestamp() }, { merge: true });
+  applyLocally(setDoc(profileDocRef(uid, profileId), { name, updatedAt: serverTimestamp() }, { merge: true }), "the profile name");
 }
 
 async function setProfileHidden(uid, profileId, hidden) {
-  await setDoc(profileDocRef(uid, profileId), { hidden: !!hidden, updatedAt: serverTimestamp() }, { merge: true });
+  applyLocally(setDoc(profileDocRef(uid, profileId), { hidden: !!hidden, updatedAt: serverTimestamp() }, { merge: true }), "the profile's visibility");
 }
 
 async function deleteProfile(uid, profileId) {
-  await deleteDoc(profileDocRef(uid, profileId));
+  applyLocally(deleteDoc(profileDocRef(uid, profileId)), "the profile deletion");
 }
 
 async function loadProfileData(uid, profileId) {
-  const snap = await getDoc(profileDocRef(uid, profileId));
+  const snap = await readDoc(profileDocRef(uid, profileId));
   return snap.exists() ? snap.data() : null;
 }
 
-async function saveProfileData(uid, profileId, data) {
+// Returns the server confirmation by default: autosave uses it for the sync indicator (without blocking on it).
+// Pass { waitForServer: false } to return as soon as the change is applied on the device.
+async function saveProfileData(uid, profileId, data, { waitForServer = true } = {}) {
   // mergeFields (not a plain {merge: true}) so each top-level field - customExercises,
   // logs, etc. - is REPLACED wholesale. A plain merge:true recursively merges into nested
   // map fields, silently preserving any subkey (e.g. a deleted day's exercise override)
   // that isn't present in the new value, since Firestore has no way to distinguish
   // "delete this subkey" from "I just didn't mention it" without an explicit deleteField().
-  await setDoc(
+  const write = setDoc(
     profileDocRef(uid, profileId),
     { ...data, updatedAt: serverTimestamp() },
     { mergeFields: [...Object.keys(data), 'updatedAt'] }
   );
+  if (!waitForServer) return applyLocally(write, "the profile");
+  await write;
 }
 
-async function listBlueprints(uid) {
-  const snap = await getDocs(blueprintsCollectionRef(uid));
+// preferCache: read what's on the device (right after a change, it already includes it). An empty cached
+// list is trusted too: having no blueprints is normal.
+async function listBlueprints(uid, { preferCache = false } = {}) {
+  const query = blueprintsCollectionRef(uid);
+  const cached = preferCache ? await getDocsFromCache(query).catch(() => null) : null;
+  const snap = cached || await readDocs(query, { allowEmpty: true });
   const blueprints = [];
   snap.forEach((d) => blueprints.push({ id: d.id, name: d.data().name || "Untitled" }));
   return blueprints;
@@ -238,7 +278,7 @@ async function listBlueprints(uid) {
 
 async function createBlueprint(uid, name, data) {
   const ref = doc(blueprintsCollectionRef(uid));
-  await setDoc(ref, {
+  applyLocally(setDoc(ref, {
     name,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -249,29 +289,33 @@ async function createBlueprint(uid, name, data) {
     trackedLifts: data.trackedLifts,
     trackSbd: data.trackSbd !== false,
     weekTitles: data.weekTitles || {}
-  });
+  }), "the blueprint");
   return ref.id;
 }
 
 async function renameBlueprint(uid, blueprintId, name) {
-  await setDoc(blueprintDocRef(uid, blueprintId), { name, updatedAt: serverTimestamp() }, { merge: true });
+  applyLocally(setDoc(blueprintDocRef(uid, blueprintId), { name, updatedAt: serverTimestamp() }, { merge: true }), "the blueprint name");
 }
 
 async function deleteBlueprint(uid, blueprintId) {
-  await deleteDoc(blueprintDocRef(uid, blueprintId));
+  applyLocally(deleteDoc(blueprintDocRef(uid, blueprintId)), "the blueprint deletion");
 }
 
 async function loadBlueprintData(uid, blueprintId) {
-  const snap = await getDoc(blueprintDocRef(uid, blueprintId));
+  // A blueprint's contents never change after it's saved (only its name can), so a copy on the device is current.
+  const ref = blueprintDocRef(uid, blueprintId);
+  const cached = await getDocFromCache(ref).catch(() => null);
+  if (cached?.exists()) return cached.data();
+  const snap = await readDoc(ref);
   return snap.exists() ? snap.data() : null;
 }
 
 async function setViewerEmails(uid, profileId, emails) {
-  await setDoc(
+  applyLocally(setDoc(
     profileDocRef(uid, profileId),
     { viewerEmails: emails, updatedAt: serverTimestamp() },
     { mergeFields: ['viewerEmails', 'updatedAt'] }
-  );
+  ), "the sharing list");
 }
 
 function watchCurrentProfile(uid, profileId, callback) {
@@ -333,6 +377,7 @@ window.Firebase = {
   deleteBlueprint,
   loadBlueprintData,
   setViewerEmails,
+  onWriteError,
   watchCurrentProfile,
   importLegacyLocalStorageIfNeeded
 };

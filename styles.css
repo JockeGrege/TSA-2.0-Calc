@@ -1226,6 +1226,10 @@ input.rpe-red {
   bottom: 100px;
   left: 50%;
   transform: translateX(-50%);
+  /* Positioned from the centre, a fixed box would otherwise shrink to half the screen and wrap longer messages. */
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  text-align: center;
   background: var(--bg-elevated);
   color: var(--text);
   padding: 12px 20px;
