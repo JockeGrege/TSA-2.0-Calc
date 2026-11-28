@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'tsa-shell-v45';
+const CACHE_VERSION = 'tsa-shell-v47';
 
 const APP_SHELL = [
   './',
@@ -9,6 +9,13 @@ const APP_SHELL = [
   './program_data.json',
   './firebase-config.js',
   './firebase-init.js',
+  './assets/anvil-header.svg',
+  './assets/anvil-logo.svg',
+  './assets/anvil-mark.svg',
+  './assets/favicon-32.png',
+  './assets/apple-touch-icon.png',
+  './assets/icon-192.png',
+  './assets/icon-512.png',
   'https://www.gstatic.com/firebasejs/12.18.0/firebase-app.js',
   'https://www.gstatic.com/firebasejs/12.18.0/firebase-auth.js',
   'https://www.gstatic.com/firebasejs/12.18.0/firebase-firestore.js'

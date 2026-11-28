@@ -1,6 +1,8 @@
-# TSA 9-Week Intermediate Program – Web App
+<p align="center"><img src="assets/anvil-logo-black.svg" alt="Anvil" width="220" /></p>
 
-A mobile-first progressive web app for the **TSA Intermediate Approach 2.0** (9-week powerlifting program by Bryce Lewis / The Strength Athlete).
+# Anvil
+
+Anvil is a mobile-first progressive web app for the **TSA Intermediate Approach 2.0** (9-week powerlifting program by Bryce Lewis / The Strength Athlete).
 
 ## Features
 

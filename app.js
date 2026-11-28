@@ -1,7 +1,11 @@
 /**
- * TSA 9-Week Intermediate Program – MVP Web App
+ * Anvil – TSA 9-Week Intermediate Program tracker (web app)
  * Based on The Strength Athlete Intermediate Approach 2.0
  */
+
+// Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
+const APP_VERSION = '1.1.0';
+const HEADER_BRAND = '<img class="header-brand" src="assets/anvil-header.svg" alt="Anvil" />';
 
 // ========== DATA ==========
 const RPE_CHART = {
@@ -786,7 +790,7 @@ function render() {
     headerTools.classList.add('hidden');
     syncIndicator.classList.add('hidden');
     bottomNav.classList.add('hidden');
-    headerTitle.textContent = 'TSA 9-Week';
+    headerTitle.innerHTML = HEADER_BRAND;
     mainEl.innerHTML = `<div class="empty-state"><p>Loading…</p></div>`;
     return;
   }
@@ -830,7 +834,7 @@ function render() {
     headerTitle.textContent = 'Warmup Calculator';
     renderWarmupCalcScreen();
   } else if (state.view === 'home') {
-    headerTitle.textContent = 'TSA 9-Week';
+    headerTitle.innerHTML = HEADER_BRAND;
     renderHome();
   } else if (state.view === 'setup') {
     headerTitle.textContent = 'Setup';
@@ -939,7 +943,8 @@ function renderHome() {
   html += `
     <p class="note" style="margin-top:24px;text-align:center;">
       Program by The Strength Athlete (Bryce Lewis)<br>
-      Rebuilt as web MVP · Synced to your account
+      Anvil · Synced to your account<br>
+      <span style="opacity:0.7;">v${APP_VERSION}</span>
     </p>
   `;
 
@@ -1300,6 +1305,7 @@ function renderWarmupTableRows(scheme, targetWeight, week, dayIdx, exIdx) {
 function renderAuth() {
   const isSignup = state.authMode === 'signup';
   let html = `
+    <img class="auth-logo" src="assets/anvil-logo.svg" alt="Anvil" />
     <div class="card">
       <p class="note" style="margin-bottom:16px;">${isSignup ? 'Create an account to sync your data across devices.' : 'Sign in to sync your training data across devices.'}</p>
       <div class="form-group">
@@ -2262,7 +2268,7 @@ function handleImportFileSelected(e) {
     try {
       parsed = JSON.parse(reader.result);
     } catch (err) {
-      alert('That file is not valid JSON. Please choose a TSA profile export file.');
+      alert('That file is not valid JSON. Please choose an Anvil profile export file.');
       return;
     }
     importParsedProfile(parsed);
@@ -2277,7 +2283,7 @@ async function importParsedProfile(parsed) {
   const looksValid = parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
     ('maxes' in parsed) && ('logs' in parsed) && ('plateSettings' in parsed);
   if (!looksValid) {
-    alert('That file does not look like a TSA profile export.');
+    alert('That file does not look like an Anvil profile export.');
     return;
   }
 
