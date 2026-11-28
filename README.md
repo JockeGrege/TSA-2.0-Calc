@@ -29,6 +29,10 @@ Anvil is a mobile-first progressive web app for the **TSA Intermediate Approach 
 - **Reset individual days** back to the original program template.
 - All customizations and logs persist per profile and sync to your account.
 
+### Appearance
+- **Themes** (Profiles → Theme): **Anvil** (default: gold on deep black, cream text) and **Blue** (the original). The choice is saved to your account, so the website and the Android app follow each other, and it's applied before the first paint (no flash).
+- The active profile is shown at the top of Home; tap it to change profile. Choosing a profile confirms with "Switched to: <name>".
+
 ### Mobile/touch
 Designed for one-handed phone use: large tap targets throughout (the whole load/weight badge is tappable, not just the icon), an easy-to-hit "Unlimited" checkbox, and numeric inputs that select their existing value on focus so you can immediately type a replacement. On Android, the hardware/gesture back button navigates within the app (closing an open modal first, then stepping back through screens) instead of exiting straight away.
 
