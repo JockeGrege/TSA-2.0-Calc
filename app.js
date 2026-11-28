@@ -779,6 +779,10 @@ const bottomNav = document.getElementById('bottom-nav');
 const sharedBanner = document.getElementById('shared-banner');
 const sharedBannerText = document.getElementById('shared-banner-text');
 
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
 function showToast(msg, duration = 2000) {
   const toast = document.getElementById('toast');
   toast.textContent = msg;
@@ -864,6 +868,18 @@ function renderHome() {
   const mainTrackedIds = !trackSbd ? Object.keys(state.trackedLifts || {}).filter((id) => state.trackedLifts[id].isMain) : [];
 
   let html = '';
+  // Which profile you're training in, always visible; tap to change it. The read-only coach view names the
+  // profile in its own banner instead.
+  const activeProfile = !state.readOnly && state.profiles.find((p) => p.id === state.profileId);
+  if (activeProfile) {
+    html += `
+      <button class="active-profile" onclick="goProfiles()" aria-label="Active profile: ${escapeHtml(activeProfile.name)}. Change profile">
+        <span class="active-profile-label">Profile</span>
+        <span class="active-profile-name">${escapeHtml(activeProfile.name)}</span>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+      </button>
+    `;
+  }
   if (trackSbd) {
     if (hasMaxes) {
       html += `
