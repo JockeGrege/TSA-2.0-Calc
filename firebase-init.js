@@ -209,6 +209,16 @@ async function setCurrentProfileId(uid, profileId) {
   applyLocally(setDoc(userDocRef(uid), { currentProfileId: profileId }, { merge: true }), "the selected profile");
 }
 
+// Appearance setting, stored on the account so the website and the Android app follow each other.
+async function setTheme(uid, theme) {
+  applyLocally(setDoc(userDocRef(uid), { theme }, { merge: true }), "the theme");
+}
+
+// Live account settings (currently the theme): fires with the device copy first, then with changes from other devices.
+function watchUserDoc(uid, callback) {
+  return onSnapshot(userDocRef(uid), (snap) => { if (snap.exists()) callback(snap.data()); }, (e) => console.warn("Account settings listener failed", e));
+}
+
 async function listProfiles(uid, { preferCache = false } = {}) {
   let snap = preferCache ? await getDocsFromCache(profilesCollectionRef(uid)).catch(() => null) : null;
   // An empty list never counts as usable: every account has at least one profile.
@@ -364,6 +374,8 @@ window.Firebase = {
   signOutUser,
   ensureUserDoc,
   setCurrentProfileId,
+  setTheme,
+  watchUserDoc,
   listProfiles,
   createProfile,
   renameProfile,

@@ -23,11 +23,42 @@
   --chart-stone: #a8a29e;
   --chart-fuchsia: #c026d3;
   --border: #334155;
+  /* Theme tokens beyond the base palette (values for the default Blue theme). */
+  --accent-rgb: 34 211 238;   /* the accent as RGB channels, for translucent tints */
+  --muted-rgb: 148 163 184;
+  --accent-hover: #67e8f9;
+  --on-accent: #0f172a;       /* text on accent-colored buttons */
+  --primary-bg: var(--accent);
+  --logo-bg: #f1f5f9;         /* fill of the Anvil logo (applied through a mask) */
+  --header-bg: rgba(15, 23, 42, 0.92);
+  --nav-bg: rgba(15, 23, 42, 0.95);
   --radius: 12px;
   --radius-sm: 8px;
   --shadow: 0 4px 20px rgba(0,0,0,0.4);
   --font: 'Inter', system-ui, sans-serif;
   --mono: 'JetBrains Mono', monospace;
+}
+
+/* Anvil theme: gold on deep black, cream text, warm brown accents. Chosen under Profiles -> Theme. */
+:root[data-theme="anvil"] {
+  --bg: #0f0f0f;
+  --bg-card: #1a1a1a;
+  --bg-elevated: #3d2a1f;
+  --bg-input: #0f0f0f;
+  --text: #f5f2ed;
+  --text-muted: #a8a8a8;
+  --text-dim: #76716b;
+  --accent: #d4af37;
+  --accent-dim: #c9a43a;
+  --border: #2e2925;
+  --accent-rgb: 212 175 55;
+  --muted-rgb: 168 168 168;
+  --accent-hover: #e89c2f;
+  --on-accent: #0f0f0f;
+  --primary-bg: linear-gradient(180deg, #d4af37, #e89c2f);
+  --logo-bg: linear-gradient(180deg, #d4af37, #e89c2f);
+  --header-bg: rgba(15, 15, 15, 0.92);
+  --nav-bg: rgba(15, 15, 15, 0.95);
 }
 
 * {
@@ -60,10 +91,12 @@ html, body {
   position: sticky;
   top: 0;
   z-index: 50;
-  background: rgba(15, 23, 42, 0.92);
+  background: var(--header-bg);
   backdrop-filter: blur(12px);
-  /* Small bottom padding: the 44px tool buttons already carry their own space below the icons. */
-  padding: 12px 16px 2px;
+  /* Small bottom padding: the 44px tool buttons already carry their own space below the icons.
+     The top inset keeps content clear of the status bar now that the page draws behind it
+     (viewport-fit=cover, so the status bar strip takes the theme's colour in the Android app). */
+  padding: calc(12px + env(safe-area-inset-top)) 16px 2px;
 }
 
 .header-inner {
@@ -91,10 +124,24 @@ html, body {
   text-overflow: ellipsis;
 }
 
-.header-brand {
+/* The logo files are used as masks, so the theme decides the fill (Anvil: a gold gradient). */
+.header-brand,
+.auth-logo {
   display: block;
+  background: var(--logo-bg);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-position: center;
+  mask-position: center;
+}
+
+.header-brand {
   height: 26px;
-  width: auto;
+  aspect-ratio: 4023 / 912;
+  -webkit-mask-image: url(assets/anvil-header.svg);
+  mask-image: url(assets/anvil-header.svg);
 }
 
 .active-profile {
@@ -134,6 +181,58 @@ html, body {
   flex: none;
 }
 
+.theme-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.theme-option {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px;
+  background: var(--bg-card);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.theme-option-active {
+  border-color: var(--accent);
+}
+
+.theme-option-label {
+  font-weight: 600;
+  text-align: left;
+}
+
+.theme-default {
+  color: var(--text-muted);
+  font-weight: 400;
+  font-size: 0.85em;
+}
+
+/* Fixed colors on purpose: each swatch previews its own theme whichever theme is active. */
+.theme-swatch {
+  display: flex;
+  height: 36px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.theme-swatch span { flex: 1; }
+.theme-swatch-blue span:nth-child(1) { background: #0f172a; }
+.theme-swatch-blue span:nth-child(2) { background: #1e293b; }
+.theme-swatch-blue span:nth-child(3) { background: #22d3ee; }
+.theme-swatch-anvil span:nth-child(1) { background: #0f0f0f; }
+.theme-swatch-anvil span:nth-child(2) { background: #3d2a1f; }
+.theme-swatch-anvil span:nth-child(3) { background: linear-gradient(180deg, #d4af37, #e89c2f); }
+
 .auth-busy {
   display: flex;
   align-items: center;
@@ -158,9 +257,11 @@ html, body {
 }
 
 .auth-logo {
-  display: block;
   width: min(220px, 60%);
+  aspect-ratio: 1696 / 1368;
   margin: 24px auto 28px;
+  -webkit-mask-image: url(assets/anvil-logo.svg);
+  mask-image: url(assets/anvil-logo.svg);
 }
 
 .shared-banner {
@@ -169,7 +270,7 @@ html, body {
   justify-content: space-between;
   gap: 12px;
   padding: 8px 16px;
-  background: rgba(34, 211, 238, 0.12);
+  background: rgb(var(--accent-rgb) / 0.12);
   border-bottom: 1px solid var(--border);
   color: var(--accent);
   font-size: 0.85rem;
@@ -235,7 +336,7 @@ html, body {
 .main {
   flex: 1;
   padding: 16px;
-  padding-bottom: 80px;
+  padding-bottom: calc(80px + env(safe-area-inset-bottom));
 }
 
 /* Bottom nav */
@@ -246,7 +347,7 @@ html, body {
   transform: translateX(-50%);
   width: 100%;
   max-width: 480px;
-  background: rgba(15, 23, 42, 0.95);
+  background: var(--nav-bg);
   backdrop-filter: blur(12px);
   border-top: 1px solid var(--border);
   padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
@@ -383,12 +484,12 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
 }
 
 .btn-primary {
-  background: var(--accent);
-  color: #0f172a;
+  background: var(--primary-bg);
+  color: var(--on-accent);
 }
 
 .btn-primary:hover {
-  background: #67e8f9;
+  background: var(--accent-hover);
 }
 
 .btn-secondary {
@@ -472,7 +573,7 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
 
 .week-item-active {
   border-color: var(--accent);
-  background: rgba(34, 211, 238, 0.08);
+  background: rgb(var(--accent-rgb) / 0.08);
 }
 
 .week-num {
@@ -600,7 +701,7 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  background: rgba(34, 211, 238, 0.15);
+  background: rgb(var(--accent-rgb) / 0.15);
   color: var(--accent);
   padding: 4px 10px;
   border-radius: 20px;
@@ -807,7 +908,7 @@ input.rpe-red {
 }
 
 .warmup-table tr.row-half td {
-  background: rgba(148, 163, 184, 0.12);
+  background: rgb(var(--muted-rgb) / 0.12);
 }
 
 /* Program table (all-days / all-weeks compact view) */
@@ -1217,6 +1318,7 @@ input.rpe-red {
   max-width: 480px;
   max-height: 90vh;
   overflow-y: auto;
+  padding-bottom: env(safe-area-inset-bottom);
   animation: slideUp 0.25s ease;
 }
 
@@ -1312,7 +1414,7 @@ input.rpe-red {
 }
 
 .badge-accent {
-  background: rgba(34, 211, 238, 0.2);
+  background: rgb(var(--accent-rgb) / 0.2);
   color: var(--accent);
 }
 
@@ -1333,7 +1435,7 @@ input.rpe-red {
 .btn-add:hover, .btn-add:active {
   border-color: var(--accent);
   color: var(--accent);
-  background: rgba(34, 211, 238, 0.05);
+  background: rgb(var(--accent-rgb) / 0.05);
 }
 
 /* Setup summary */
