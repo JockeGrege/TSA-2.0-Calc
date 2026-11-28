@@ -145,6 +145,9 @@ const state = {
   authReady: false,
   authMode: 'login', // 'login' | 'signup'
   authError: '',
+  // True from the moment a sign-in starts until the account's data has loaded (or sign-in fails).
+  authBusy: false,
+  authEmail: '', // kept so the email field stays filled while signing in and after a failed attempt
   profileId: null,
   profiles: [], // [{ id, name }]
   profileUnsubscribe: null,
@@ -1319,8 +1322,9 @@ function renderAuth() {
         <input type="password" id="auth-password" autocomplete="${isSignup ? 'new-password' : 'current-password'}" />
       </div>
       ${state.authError ? `<p class="note" style="color:var(--danger);margin-bottom:12px;">${state.authError}</p>` : ''}
-      <button class="btn btn-primary btn-block" onclick="submitAuth()">${isSignup ? 'Create Account' : 'Sign In'}</button>
-      <button class="btn btn-secondary btn-block mt-2" onclick="handleGoogleSignIn()">Sign in with Google</button>
+      ${state.authBusy ? `<div class="auth-busy" role="status"><span class="spinner"></span>Signing in…</div>` : ''}
+      <button class="btn btn-primary btn-block" onclick="submitAuth()" ${state.authBusy ? 'disabled' : ''}>${isSignup ? 'Create Account' : 'Sign In'}</button>
+      <button class="btn btn-secondary btn-block mt-2" onclick="handleGoogleSignIn()" ${state.authBusy ? 'disabled' : ''}>Sign in with Google</button>
       <p class="note" style="text-align:center;margin-top:16px;">
         ${isSignup ? 'Already have an account?' : "Don't have an account?"}
         <a href="#" onclick="toggleAuthMode();return false;">${isSignup ? 'Sign In' : 'Create one'}</a>
@@ -1328,6 +1332,8 @@ function renderAuth() {
     </div>
   `;
   mainEl.innerHTML = html;
+  // Set as a property rather than in the markup, so no escaping is needed.
+  document.getElementById('auth-email').value = state.authEmail;
 }
 
 function renderProfileRow(p) {
@@ -1852,11 +1858,13 @@ function friendlyAuthError(e) {
 async function submitAuth() {
   const email = document.getElementById('auth-email').value.trim();
   const password = document.getElementById('auth-password').value;
+  state.authEmail = email;
   if (!email || !password) {
     state.authError = 'Email and password are required.';
     render();
     return;
   }
+  setAuthBusy(true);
   try {
     if (state.authMode === 'signup') {
       await window.Firebase.signUpEmail(email, password);
@@ -1864,16 +1872,30 @@ async function submitAuth() {
       await window.Firebase.signInEmail(email, password);
     }
   } catch (e) {
+    state.authBusy = false;
     state.authError = friendlyAuthError(e);
     render();
   }
 }
 
+// Shows "Signing in…" on the sign-in screen. Cleared by the auth-change handler once the account's data
+// has loaded, or by the caller when sign-in fails or is cancelled.
+function setAuthBusy(busy) {
+  state.authBusy = busy;
+  state.authError = '';
+  render();
+}
+
 async function handleGoogleSignIn() {
+  setAuthBusy(true);
   try {
-    await window.Firebase.signInGoogle();
+    const user = await window.Firebase.signInGoogle();
+    // null: the Android account picker was dismissed, or the browser is redirecting to Google.
+    if (!user) { state.authBusy = false; render(); }
   } catch (e) {
-    state.authError = friendlyAuthError(e);
+    state.authBusy = false;
+    // Closing the Google account picker isn't an error worth showing.
+    state.authError = /cancel/i.test(e?.message || e?.code || '') ? '' : friendlyAuthError(e);
     render();
   }
 }
@@ -3212,6 +3234,7 @@ async function init() {
       state.authError = 'Something went wrong loading your data. Please try signing in again.';
     }
     clearTimeout(slowStartupTimer);
+    state.authBusy = false;
     render();
   });
 }
