@@ -62,7 +62,8 @@ html, body {
   z-index: 50;
   background: rgba(15, 23, 42, 0.92);
   backdrop-filter: blur(12px);
-  padding: 12px 16px;
+  /* Small bottom padding: the 44px tool buttons already carry their own space below the icons. */
+  padding: 12px 16px 2px;
 }
 
 .header-inner {
