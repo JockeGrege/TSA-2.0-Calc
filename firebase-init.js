@@ -12,11 +12,14 @@ import {
 import {
   initializeFirestore,
   persistentLocalCache,
+  persistentMultipleTabManager,
   doc,
   getDoc,
+  getDocFromCache,
   setDoc,
   collection,
   getDocs,
+  getDocsFromCache,
   deleteDoc,
   onSnapshot,
   serverTimestamp
@@ -24,7 +27,7 @@ import {
 
 const app = initializeApp(window.FIREBASE_CONFIG);
 const auth = getAuth(app);
-const db = initializeFirestore(app, { localCache: persistentLocalCache() });
+const db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
 
 const LEGACY_STORAGE_KEY = "tsa9week_v1";
 const DEFAULT_PROFILE_DATA = {
@@ -102,8 +105,12 @@ function onAuthChange(callback) {
   return onAuthStateChanged(auth, callback);
 }
 
+// Cache-first: getDoc() waits for the server whenever the browser thinks it's online, which on a
+// bad connection means up to Firestore's 10s timeout before startup can continue.
 async function ensureUserDoc(uid, email) {
   const ref = userDocRef(uid);
+  const cached = await getDocFromCache(ref).catch(() => null);
+  if (cached?.exists()) return cached.data();
   const snap = await getDoc(ref);
   if (!snap.exists()) {
     const data = { email: email || null, currentProfileId: null, createdAt: serverTimestamp() };
@@ -117,8 +124,9 @@ async function setCurrentProfileId(uid, profileId) {
   await setDoc(userDocRef(uid), { currentProfileId: profileId }, { merge: true });
 }
 
-async function listProfiles(uid) {
-  const snap = await getDocs(profilesCollectionRef(uid));
+async function listProfiles(uid, { preferCache = false } = {}) {
+  let snap = preferCache ? await getDocsFromCache(profilesCollectionRef(uid)).catch(() => null) : null;
+  if (!snap || snap.empty) snap = await getDocs(profilesCollectionRef(uid));
   const profiles = [];
   snap.forEach((d) => profiles.push({ id: d.id, name: d.data().name || "Untitled", hidden: !!d.data().hidden }));
   return profiles;

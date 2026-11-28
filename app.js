@@ -846,6 +846,7 @@ function render() {
     headerTitle.textContent = day?.name || 'Day';
     renderDay();
   }
+  applyUpdateIfSafe();
 }
 
 function renderHome() {
@@ -1925,7 +1926,11 @@ async function switchProfile(profileId) {
   }
   try {
     const uid = state.user.uid;
-    await window.Firebase.setCurrentProfileId(uid, profileId);
+    // Not awaited: Firestore write promises resolve only when the server confirms, so awaiting
+    // this made switching slow on a bad connection and hang forever offline. The write is still
+    // queued locally and syncs when the connection allows.
+    window.Firebase.setCurrentProfileId(uid, profileId)
+      .catch((e) => console.warn('Could not save current profile', e));
     state.profileId = profileId;
     await subscribeToProfile(profileId);
     state.view = 'home';
@@ -3073,11 +3078,23 @@ async function loadUserProfileContext(uid) {
   if (profileId) {
     await subscribeToProfile(profileId);
   }
-  state.profiles = await window.Firebase.listProfiles(uid);
+  state.profiles = await window.Firebase.listProfiles(uid, { preferCache: true });
+  refreshProfileListInBackground(uid);
   if (state.view === 'auth') {
     state.view = 'home';
     state.viewHistory = [];
   }
+}
+
+// Startup shows the cached profile list immediately; this picks up changes made on other devices.
+function refreshProfileListInBackground(uid) {
+  window.Firebase.listProfiles(uid)
+    .then((profiles) => {
+      if (state.user?.uid !== uid) return;
+      state.profiles = profiles;
+      if (state.view === 'profiles') render();
+    })
+    .catch((e) => console.warn('Background profile list refresh failed', e));
 }
 
 async function loadSharedProfileContext() {
@@ -3144,6 +3161,8 @@ async function init() {
   }
 
   render();
+  // Startup keeps waiting either way; this just replaces an endless spinner with an explanation and a way out.
+  const slowStartupTimer = setTimeout(showSlowStartupMessage, 15000);
   await waitForFirebase();
   window.Firebase.onAuthChange(async (user) => {
     state.user = user;
@@ -3170,14 +3189,51 @@ async function init() {
       state.view = 'auth';
       state.authError = 'Something went wrong loading your data. Please try signing in again.';
     }
+    clearTimeout(slowStartupTimer);
     render();
   });
 }
 
-init();
+function showSlowStartupMessage() {
+  mainEl.innerHTML = `
+    <div class="empty-state">
+      <p>Loading…</p>
+      <p class="note mt-2">This is taking longer than usual. Check your connection — the app will keep trying.</p>
+      <button class="btn btn-secondary mt-4" onclick="location.reload()">Retry</button>
+    </div>
+  `;
+}
+
+// A new version takes over the service worker mid-session. Reloading at a random moment would
+// lose the user's place (e.g. mid-workout in a Day view), so wait until they're on a root screen.
+let updateReady = false;
+
+function applyUpdateIfSafe() {
+  if (!updateReady) return;
+  const modalOpen = !document.getElementById('modal-overlay').classList.contains('hidden');
+  const typing = ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName);
+  if ((state.view === 'home' || state.view === 'auth') && !modalOpen && !typing) {
+    updateReady = false;
+    location.reload();
+  }
+}
 
 if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return; // first install, not an update
+    updateReady = true;
+    applyUpdateIfSafe();
+  });
+  // An installed PWA resumed from the background doesn't navigate, so it never checks for updates on its own.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      navigator.serviceWorker.getRegistration().then((reg) => reg?.update()).catch(() => {});
+    }
+  });
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Service worker registration failed', e));
   });
 }
+
+init();
