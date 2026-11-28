@@ -93,7 +93,7 @@ This app needs its own Firebase project with Authentication and Firestore enable
    - Save, then re-test sign-in (email/password and Google) on every domain you added. If something breaks, the browser console error will name the specific API to add back.
 
 ## Offline app shell
-`sw.js` caches the app shell (HTML/CSS/JS + the Firebase SDK) so a cold start works with no connection. There's no build step to hash filenames automatically, so bump `CACHE_VERSION` in `sw.js` by hand whenever any cached file changes — otherwise visitors keep getting the stale cached version.
+`sw.js` caches the app shell (HTML/CSS/JS + the Firebase SDK) so a cold start works with no connection. There's no build step to hash filenames automatically, so bump `CACHE_VERSION` in `sw.js` by hand whenever any cached file changes — otherwise visitors keep getting the stale cached version. Once a new version is downloaded, the app reloads into it automatically the next time the user is on the Home (or sign-in) screen with nothing open, so an update never interrupts someone mid-workout. The service worker only handles the app's own files and the Firebase SDK; Firebase sign-in and database traffic go straight to the network.
 
 ## Credits
 - Original program: **The Strength Athlete** (Bryce Lewis) – https://www.thestrengthathlete.com

@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'tsa-shell-v44';
+const CACHE_VERSION = 'tsa-shell-v45';
 
 const APP_SHELL = [
   './',
@@ -16,7 +16,11 @@ const APP_SHELL = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_VERSION).then((cache) => cache.addAll(APP_SHELL)).then(() => self.skipWaiting())
+    caches.open(CACHE_VERSION)
+      // cache: 'reload' bypasses the browser's HTTP cache. Without it, a new version can precache a
+      // stale copy of a file the host still allows caching (GitHub Pages: 10 minutes) and serve it until the next release.
+      .then((cache) => cache.addAll(APP_SHELL.map((url) => new Request(url, { cache: 'reload' }))))
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -29,5 +33,11 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  event.respondWith(caches.match(event.request).then((cached) => cached || fetch(event.request)));
+  const { request } = event;
+  const url = new URL(request.url);
+  const isAppShell = request.method === 'GET' &&
+    (url.origin === self.location.origin || url.href.startsWith('https://www.gstatic.com/firebasejs/'));
+  // Firebase auth and Firestore traffic goes straight to the network instead of being proxied through here.
+  if (!isAppShell) return;
+  event.respondWith(caches.match(request).then((cached) => cached || fetch(request)));
 });
