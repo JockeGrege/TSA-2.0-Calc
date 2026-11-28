@@ -1,11 +1,17 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-app.js";
 import {
-  getAuth,
+  initializeAuth,
+  indexedDBLocalPersistence,
+  browserLocalPersistence,
+  browserSessionPersistence,
+  browserPopupRedirectResolver,
+  getRedirectResult,
   onAuthStateChanged,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
+  signInWithCredential,
   GoogleAuthProvider,
   signOut
 } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-auth.js";
@@ -25,8 +31,40 @@ import {
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-firestore.js";
 
+// Firebase Auth re-checks the saved account with Google (accounts:lookup) on every startup, and doesn't report the
+// signed-in user until that answers. On a connection that hangs instead of failing (weak signal, or a VPN with no
+// network underneath) that took up to 60 s on phones, stuck on "Loading…", and it costs a round trip on every
+// normal start too. When that check fails with a network error Firebase simply keeps the saved user, and a deleted
+// or disabled account is still caught at the next token refresh. So during startup the check is answered straight
+// away with a network failure; after startup (sign-in, sign-up) it goes through normally.
+const ACCOUNT_LOOKUP_URL = "https://identitytoolkit.googleapis.com/v1/accounts:lookup";
+let authStarted = false;
+const browserFetch = window.fetch.bind(window);
+window.fetch = (input, init) => {
+  const url = typeof input === "string" ? input : (input?.url || String(input));
+  if (!authStarted && url.startsWith(ACCOUNT_LOOKUP_URL)) return Promise.reject(new TypeError("Account check skipped during startup"));
+  return browserFetch(input, init);
+};
+
 const app = initializeApp(window.FIREBASE_CONFIG);
-const auth = getAuth(app);
+// Not getAuth(): that also installs the popup/redirect helper, and on phones (and Safari) Firebase loads that
+// helper's Google page from the network *before* reporting the signed-in user. Offline, that made startup wait
+// on "Loading…". Same storage as getAuth (so existing sessions carry over); the helper is passed only to the
+// calls that open Google's web sign-in.
+const auth = initializeAuth(app, {
+  persistence: [indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence]
+});
+auth.authStateReady().finally(() => { authStarted = true; });
+
+// Without the helper installed at startup, a finished redirect sign-in isn't picked up automatically,
+// so collect it here, but only after a redirect we started (this needs the network).
+const REDIRECT_FLAG = "anvil-google-redirect";
+try {
+  if (sessionStorage.getItem(REDIRECT_FLAG)) {
+    sessionStorage.removeItem(REDIRECT_FLAG);
+    getRedirectResult(auth, browserPopupRedirectResolver).catch((e) => console.warn("Google redirect sign-in failed", e));
+  }
+} catch (e) { /* sessionStorage unavailable: nothing to collect */ }
 const db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
 
 const LEGACY_STORAGE_KEY = "tsa9week_v1";
@@ -83,14 +121,28 @@ async function signInEmail(email, password) {
   return cred.user;
 }
 
+// Android app only (Capacitor). Google blocks its sign-in page inside app web views, so the app signs in
+// with the phone's Google account natively and hands the resulting token to the Firebase web SDK.
+const isNativeApp = () => !!window.Capacitor?.isNativePlatform?.();
+let nativeAuthPlugin = null;
+const nativeAuth = () => (nativeAuthPlugin ??= window.Capacitor.registerPlugin("FirebaseAuthentication"));
+
 async function signInGoogle() {
   const provider = new GoogleAuthProvider();
+  if (isNativeApp()) {
+    const result = await nativeAuth().signInWithGoogle();
+    const idToken = result?.credential?.idToken;
+    if (!idToken) return null;
+    const cred = await signInWithCredential(auth, GoogleAuthProvider.credential(idToken));
+    return cred.user;
+  }
   try {
-    const cred = await signInWithPopup(auth, provider);
+    const cred = await signInWithPopup(auth, provider, browserPopupRedirectResolver);
     return cred.user;
   } catch (err) {
     if (err.code === "auth/popup-blocked" || err.code === "auth/popup-closed-by-user") {
-      await signInWithRedirect(auth, provider);
+      try { sessionStorage.setItem(REDIRECT_FLAG, "1"); } catch (e) { /* redirect result then arrives on the next start */ }
+      await signInWithRedirect(auth, provider, browserPopupRedirectResolver);
       return null;
     }
     throw err;
@@ -99,6 +151,8 @@ async function signInGoogle() {
 
 async function signOutUser() {
   await signOut(auth);
+  // Also forget the native Google session, so the next sign-in offers the account picker again.
+  if (isNativeApp()) await nativeAuth().signOut().catch(() => {});
 }
 
 function onAuthChange(callback) {

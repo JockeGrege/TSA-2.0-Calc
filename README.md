@@ -43,10 +43,27 @@ python3 -m http.server 8080
 ### Option 2 – Open directly
 Most modern browsers allow opening `index.html` directly, but `fetch` for the JSON may be blocked by CORS when using `file://`. Prefer a local server.
 
-### Android
+### Android (website)
 1. Open the URL in Chrome.
 2. Menu → "Add to Home screen" / "Install app" (PWA).
 3. It will open fullscreen like a native app. Works offline after first load (data is local).
+
+### Android app (Capacitor)
+A native Android app (`com.anvilstrength.app`) built from the same web files, so every change ships to both. It starts faster and fully offline: the app's files and the Firebase SDK are bundled inside it, with no service worker or CDN involved.
+
+Requirements: Node.js, Android Studio (Android SDK + `adb`), Homebrew `openjdk@21` (Capacitor 8's Gradle doesn't run on Android Studio's bundled JDK 25), and `android/app/google-services.json` from the Firebase console (Project settings → Your apps → Anvil Android; gitignored).
+
+```bash
+npm install          # first time only
+npm run android      # build a signed release and install it on the USB-connected phone
+npm run android:open # or open the project in Android Studio
+```
+
+- `scripts/build-www.mjs` copies the web app into `www/` (what Capacitor packages), bundles the Firebase SDK locally and adds `capacitor.js`. GitHub Pages keeps serving the repo root unchanged.
+- The Android version comes from `APP_VERSION` in `app.js` (versionCode `1.2.3` → `10203`).
+- Release signing reads `~/Keys/anvil/keystore.properties` (outside the repo; the keystore is backed up separately). Without it the release build is unsigned.
+- App-only behaviour lives behind `IS_NATIVE` in `app.js`: native Google sign-in (Google blocks its web sign-in inside app web views), export via the Android share sheet, the hardware back button, and share links pointing at the public site.
+- For Google sign-in, the signing key's SHA-1 must be registered on the Firebase Android app, and the web API key must allow `https://localhost/*` (the app's page address).
 
 ## Data
 - Your maxes, logs, plate settings, custom exercises, and tracked-lift registry sync to your account via Firebase (Auth + Firestore), with a local cache so the app keeps working offline.
@@ -96,6 +113,8 @@ This app needs its own Firebase project with Authentication and Firestore enable
 
 ## Offline app shell
 `sw.js` caches the app shell (HTML/CSS/JS + the Firebase SDK) so a cold start works with no connection. There's no build step to hash filenames automatically, so bump `CACHE_VERSION` in `sw.js` by hand whenever any cached file changes — otherwise visitors keep getting the stale cached version. Once a new version is downloaded, the app reloads into it automatically the next time the user is on the Home (or sign-in) screen with nothing open, so an update never interrupts someone mid-workout. The service worker only handles the app's own files and the Firebase SDK; Firebase sign-in and database traffic go straight to the network.
+
+Startup never waits on the network: profiles come from Firestore's offline cache first, and Firebase Auth's startup account check is skipped (see `firebase-init.js`), so a weak or hanging connection doesn't leave the app on "Loading…".
 
 ## Credits
 - Original program: **The Strength Athlete** (Bryce Lewis) – https://www.thestrengthathlete.com

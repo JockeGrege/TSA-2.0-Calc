@@ -4,7 +4,9 @@
  */
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
+// True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
+const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const HEADER_BRAND = '<img class="header-brand" src="assets/anvil-header.svg" alt="Anvil" />';
 
 // ========== DATA ==========
@@ -143,6 +145,9 @@ const state = {
   authReady: false,
   authMode: 'login', // 'login' | 'signup'
   authError: '',
+  // True from the moment a sign-in starts until the account's data has loaded (or sign-in fails).
+  authBusy: false,
+  authEmail: '', // kept so the email field stays filled while signing in and after a failed attempt
   profileId: null,
   profiles: [], // [{ id, name }]
   profileUnsubscribe: null,
@@ -1317,8 +1322,9 @@ function renderAuth() {
         <input type="password" id="auth-password" autocomplete="${isSignup ? 'new-password' : 'current-password'}" />
       </div>
       ${state.authError ? `<p class="note" style="color:var(--danger);margin-bottom:12px;">${state.authError}</p>` : ''}
-      <button class="btn btn-primary btn-block" onclick="submitAuth()">${isSignup ? 'Create Account' : 'Sign In'}</button>
-      <button class="btn btn-secondary btn-block mt-2" onclick="handleGoogleSignIn()">Sign in with Google</button>
+      ${state.authBusy ? `<div class="auth-busy" role="status"><span class="spinner"></span>Signing in…</div>` : ''}
+      <button class="btn btn-primary btn-block" onclick="submitAuth()" ${state.authBusy ? 'disabled' : ''}>${isSignup ? 'Create Account' : 'Sign In'}</button>
+      <button class="btn btn-secondary btn-block mt-2" onclick="handleGoogleSignIn()" ${state.authBusy ? 'disabled' : ''}>Sign in with Google</button>
       <p class="note" style="text-align:center;margin-top:16px;">
         ${isSignup ? 'Already have an account?' : "Don't have an account?"}
         <a href="#" onclick="toggleAuthMode();return false;">${isSignup ? 'Sign In' : 'Create one'}</a>
@@ -1326,6 +1332,8 @@ function renderAuth() {
     </div>
   `;
   mainEl.innerHTML = html;
+  // Set as a property rather than in the markup, so no escaping is needed.
+  document.getElementById('auth-email').value = state.authEmail;
 }
 
 function renderProfileRow(p) {
@@ -1704,6 +1712,19 @@ function resetNavigationToRoot() {
   }
 }
 
+// Android app: Capacitor's default back handling walks the WebView's own history, which can hold more entries
+// than the app's back-stack, so back on Home didn't leave the app. Handle the button explicitly with the same
+// actions as the on-screen controls, and on Home (or sign-in) send the app to the background like other apps do,
+// which also keeps it warm for a faster reopen.
+if (IS_NATIVE) {
+  const NativeApp = window.Capacitor.registerPlugin('App');
+  NativeApp.addListener('backButton', () => {
+    if (!document.getElementById('modal-overlay').classList.contains('hidden')) closeModal();
+    else if (state.view !== 'home' && state.view !== 'auth') goBack();
+    else NativeApp.minimizeApp();
+  });
+}
+
 window.addEventListener('popstate', () => {
   if (suppressPopstate) { suppressPopstate = false; return; }
   if (!document.getElementById('modal-overlay').classList.contains('hidden')) {
@@ -1850,11 +1871,13 @@ function friendlyAuthError(e) {
 async function submitAuth() {
   const email = document.getElementById('auth-email').value.trim();
   const password = document.getElementById('auth-password').value;
+  state.authEmail = email;
   if (!email || !password) {
     state.authError = 'Email and password are required.';
     render();
     return;
   }
+  setAuthBusy(true);
   try {
     if (state.authMode === 'signup') {
       await window.Firebase.signUpEmail(email, password);
@@ -1862,16 +1885,30 @@ async function submitAuth() {
       await window.Firebase.signInEmail(email, password);
     }
   } catch (e) {
+    state.authBusy = false;
     state.authError = friendlyAuthError(e);
     render();
   }
 }
 
+// Shows "Signing in…" on the sign-in screen. Cleared by the auth-change handler once the account's data
+// has loaded, or by the caller when sign-in fails or is cancelled.
+function setAuthBusy(busy) {
+  state.authBusy = busy;
+  state.authError = '';
+  render();
+}
+
 async function handleGoogleSignIn() {
+  setAuthBusy(true);
   try {
-    await window.Firebase.signInGoogle();
+    const user = await window.Firebase.signInGoogle();
+    // null: the Android account picker was dismissed, or the browser is redirecting to Google.
+    if (!user) { state.authBusy = false; render(); }
   } catch (e) {
-    state.authError = friendlyAuthError(e);
+    state.authBusy = false;
+    // Closing the Google account picker isn't an error worth showing.
+    state.authError = /cancel/i.test(e?.message || e?.code || '') ? '' : friendlyAuthError(e);
     render();
   }
 }
@@ -2112,8 +2149,13 @@ async function removeViewerEmail(idx) {
   }
 }
 
+// The public website, where share links must point. Inside the Android app the page's own address is
+// https://localhost/, which only exists on the phone itself.
+const WEB_APP_URL = 'https://jockegrege.github.io/TSA-2.0-Calc/';
+
 function copyShareLink() {
-  const link = `${location.origin}${location.pathname}?shareUid=${state.user.uid}&shareProfile=${state.editing.profileId}`;
+  const base = IS_NATIVE ? WEB_APP_URL : `${location.origin}${location.pathname}`;
+  const link = `${base}?shareUid=${state.user.uid}&shareProfile=${state.editing.profileId}`;
   navigator.clipboard.writeText(link).then(
     () => showToast('Link copied'),
     () => showToast(link)
@@ -2235,11 +2277,25 @@ async function exportProfileHandler(profileId) {
   };
 
   const json = JSON.stringify(exportObj, null, 2);
+  const safeName = p.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'profile';
+  const filename = `anvil-${safeName}-${new Date().toISOString().slice(0, 10)}.json`;
+
+  if (IS_NATIVE) {
+    // Browser-style downloads don't work in the Android app: write the file to the app's cache and open the
+    // share sheet, where it can be saved to Files/Drive or sent anywhere.
+    try {
+      const { Filesystem, Share } = nativePlugins();
+      const { uri } = await Filesystem.writeFile({ path: filename, data: json, directory: 'CACHE', encoding: 'utf8' });
+      await Share.share({ title: filename, files: [uri], dialogTitle: 'Export profile' });
+    } catch (e) {
+      // Closing the share sheet without choosing a target also lands here; that isn't an error worth showing.
+      if (!/cancel/i.test(e?.message || '')) alert('Export failed: ' + (e?.message || e));
+    }
+    return;
+  }
+
   const blob = new Blob([json], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
-
-  const safeName = p.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'profile';
-  const filename = `tsa-${safeName}-${new Date().toISOString().slice(0, 10)}.json`;
 
   const a = document.createElement('a');
   a.href = url;
@@ -3196,6 +3252,7 @@ async function init() {
       state.authError = 'Something went wrong loading your data. Please try signing in again.';
     }
     clearTimeout(slowStartupTimer);
+    state.authBusy = false;
     render();
   });
 }
@@ -3224,7 +3281,17 @@ function applyUpdateIfSafe() {
   }
 }
 
-if ('serviceWorker' in navigator) {
+let nativePluginCache = null;
+function nativePlugins() {
+  nativePluginCache ??= {
+    Filesystem: window.Capacitor.registerPlugin('Filesystem'),
+    Share: window.Capacitor.registerPlugin('Share')
+  };
+  return nativePluginCache;
+}
+
+// The Android app ships its files inside the app, so it has no use for the service worker (and its update logic).
+if ('serviceWorker' in navigator && !IS_NATIVE) {
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadController) return; // first install, not an update
