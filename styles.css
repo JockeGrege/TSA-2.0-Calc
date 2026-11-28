@@ -90,6 +90,18 @@ html, body {
   text-overflow: ellipsis;
 }
 
+.header-brand {
+  display: block;
+  height: 26px;
+  width: auto;
+}
+
+.auth-logo {
+  display: block;
+  width: min(220px, 60%);
+  margin: 24px auto 28px;
+}
+
 .shared-banner {
   display: flex;
   align-items: center;
