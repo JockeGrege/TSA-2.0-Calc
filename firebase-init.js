@@ -6,6 +6,7 @@ import {
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
+  signInWithCredential,
   GoogleAuthProvider,
   signOut
 } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-auth.js";
@@ -83,8 +84,21 @@ async function signInEmail(email, password) {
   return cred.user;
 }
 
+// Android app only (Capacitor). Google blocks its sign-in page inside app web views, so the app signs in
+// with the phone's Google account natively and hands the resulting token to the Firebase web SDK.
+const isNativeApp = () => !!window.Capacitor?.isNativePlatform?.();
+let nativeAuthPlugin = null;
+const nativeAuth = () => (nativeAuthPlugin ??= window.Capacitor.registerPlugin("FirebaseAuthentication"));
+
 async function signInGoogle() {
   const provider = new GoogleAuthProvider();
+  if (isNativeApp()) {
+    const result = await nativeAuth().signInWithGoogle();
+    const idToken = result?.credential?.idToken;
+    if (!idToken) return null;
+    const cred = await signInWithCredential(auth, GoogleAuthProvider.credential(idToken));
+    return cred.user;
+  }
   try {
     const cred = await signInWithPopup(auth, provider);
     return cred.user;
@@ -99,6 +113,8 @@ async function signInGoogle() {
 
 async function signOutUser() {
   await signOut(auth);
+  // Also forget the native Google session, so the next sign-in offers the account picker again.
+  if (isNativeApp()) await nativeAuth().signOut().catch(() => {});
 }
 
 function onAuthChange(callback) {

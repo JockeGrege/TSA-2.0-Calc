@@ -5,6 +5,8 @@
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
 const APP_VERSION = '1.1.0';
+// True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
+const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const HEADER_BRAND = '<img class="header-brand" src="assets/anvil-header.svg" alt="Anvil" />';
 
 // ========== DATA ==========
@@ -2235,11 +2237,25 @@ async function exportProfileHandler(profileId) {
   };
 
   const json = JSON.stringify(exportObj, null, 2);
+  const safeName = p.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'profile';
+  const filename = `anvil-${safeName}-${new Date().toISOString().slice(0, 10)}.json`;
+
+  if (IS_NATIVE) {
+    // Browser-style downloads don't work in the Android app: write the file to the app's cache and open the
+    // share sheet, where it can be saved to Files/Drive or sent anywhere.
+    try {
+      const { Filesystem, Share } = nativePlugins();
+      const { uri } = await Filesystem.writeFile({ path: filename, data: json, directory: 'CACHE', encoding: 'utf8' });
+      await Share.share({ title: filename, files: [uri], dialogTitle: 'Export profile' });
+    } catch (e) {
+      // Closing the share sheet without choosing a target also lands here; that isn't an error worth showing.
+      if (!/cancel/i.test(e?.message || '')) alert('Export failed: ' + (e?.message || e));
+    }
+    return;
+  }
+
   const blob = new Blob([json], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
-
-  const safeName = p.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'profile';
-  const filename = `tsa-${safeName}-${new Date().toISOString().slice(0, 10)}.json`;
 
   const a = document.createElement('a');
   a.href = url;
@@ -3224,7 +3240,17 @@ function applyUpdateIfSafe() {
   }
 }
 
-if ('serviceWorker' in navigator) {
+let nativePluginCache = null;
+function nativePlugins() {
+  nativePluginCache ??= {
+    Filesystem: window.Capacitor.registerPlugin('Filesystem'),
+    Share: window.Capacitor.registerPlugin('Share')
+  };
+  return nativePluginCache;
+}
+
+// The Android app ships its files inside the app, so it has no use for the service worker (and its update logic).
+if ('serviceWorker' in navigator && !IS_NATIVE) {
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadController) return; // first install, not an update
