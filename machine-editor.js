@@ -80,9 +80,10 @@ function edit(id) {
     <div class="form-group"><label for="machine-settings" id="machine-settings-label"></label>
       <textarea id="machine-settings" data-field="settings" rows="3" placeholder="2.5, 5, 7.5, 10">${machine.settings.join(', ')}</textarea>
       <p class="note" id="machine-settings-note"></p>
-      <details class="machine-even"><summary>Fill in even steps</summary><div class="machine-even-fields">
-        ${['From', 'To', 'Step'].map((name) => `<label>${name}<input data-even="${name.toLowerCase()}" inputmode="decimal" autocomplete="off" /></label>`).join('')}
-        <button class="btn btn-secondary" data-do="even">Fill in</button></div></details></div>
+      <details class="machine-even"><summary>Add a series of weights</summary><div class="machine-even-fields">
+        ${[['from', 'From, kg'], ['to', 'To, kg'], ['step', 'Kg between']].map(([name, label]) => `<label>${label}<input data-even="${name}" inputmode="decimal" autocomplete="off" /></label>`).join('')}
+        <button class="btn btn-secondary" data-do="even" disabled>Add</button>
+        <p class="note">If the steps change along the way, add one series for each.</p></div></details></div>
     <div id="machine-measured">
       <h2>Readings</h2>
       <p class="note">Set the machine to a weight and measure what it really is. Four are enough; include the lightest and the heaviest you use.</p>
@@ -273,7 +274,19 @@ function pointAt(e) {
 // ========== CHANGES ==========
 const readingOf = (el) => machine.readings[Number(el.closest('[data-reading]').dataset.reading)];
 
+const series = () => {
+  const [from, to, step] = ['from', 'to', 'step'].map((name) => parseKg(root.querySelector(`[data-even="${name}"]`).value));
+  return [from, to, step].includes(null) ? [] : evenSettings(from, to, step);
+};
+
 function onInput(e) {
+  if (e.target.dataset.even) {
+    const { length } = series();
+    const button = root.querySelector('[data-do="even"]');
+    button.disabled = !length;
+    button.textContent = !length ? 'Add' : length === 1 ? 'Add 1 weight' : `Add ${length} weights`;
+    return;
+  }
   const { field, readingField, coefficient, fixed } = e.target.dataset;
   const { value } = e.target;
   if (field === 'settings') machine.settings = parseSettings(value);
@@ -320,11 +333,8 @@ function onClick(e) {
     drawFormula();
     changed();
   } else if (action === 'even') {
-    const [from, to, step] = ['from', 'to', 'step'].map((name) => parseKg(root.querySelector(`[data-even="${name}"]`).value));
-    const settings = [from, to, step].includes(null) ? [] : evenSettings(from, to, step);
-    if (!settings.length) { app.toast('Fill in from, to and step first.'); return; }
-    machine.settings = settings;
-    root.querySelector('#machine-settings').value = settings.join(', ');
+    machine.settings = [...new Set([...machine.settings, ...series()])].sort((a, b) => a - b);
+    root.querySelector('#machine-settings').value = machine.settings.join(', ');
     changed();
   } else if (action === 'delete') {
     save();

@@ -1543,7 +1543,7 @@ input.rpe-red {
 .machine-kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .machine-even summary { color: var(--text-muted); font-size: 0.85rem; cursor: pointer; }
 .machine-even-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
-.machine-even-fields .btn { grid-column: 1 / -1; }
+.machine-even-fields :is(.btn, .note) { grid-column: 1 / -1; }
 .machine-table { display: grid; gap: 6px; }
 .machine-line { display: grid; grid-template-columns: 1fr 1fr 1.1fr 36px; gap: 8px; align-items: center; font-variant-numeric: tabular-nums; }
 #machine-all .machine-line { grid-template-columns: 1fr 1fr 1.6fr; }
