@@ -20,7 +20,7 @@ Anvil is a mobile-first progressive web app for the **TSA Intermediate Approach 
 - **Profiles**: Maintain multiple training-block profiles under one account. "+ New Profile" creates the original TSA program with Squat/Bench/Deadlift tracking; "+ New Custom Profile" opens a short wizard letting you keep that same setup or start a fully custom program instead — no preset exercises, your own name for each week, and up to 3 of your own tracked lifts marked "Main" (they get a Home summary card and full Progress treatment in place of Squat/Bench/Deadlift). Rename, duplicate, switch, and see the active profile clearly marked. A "more actions" menu per profile handles Export, Save as Blueprint, Reset to Original Default, Reset to Blueprint, Hide/Unhide, and Delete — all destructive actions ask for confirmation first. Hidden profiles (backups, retired training blocks, anything you don't need day-to-day) drop out of the main list into a collapsed "Hidden Profiles" section — expand it to find one, then unhide it to bring it back. Hidden state persists across sessions.
 - **Blueprints**: Save any profile's current setup (maxes, custom exercises, plate settings, tracked lifts, rounding — not logged sets) as a reusable named template from its "more actions" menu. Reset a profile back to a saved blueprint later, or pick one to seed a brand-new profile from instead of starting blank. Manage saved blueprints (rename/delete) from their own screen, reachable from the Profiles list.
 - **Import/Export**: Export any profile to a JSON file for an offline backup. Importing a file always creates a new profile (never overwrites), so restoring is non-destructive.
-- **Share with a coach**: Grant read-only access to a profile by adding a coach's email. The coach signs in with their own account and sees your maxes, logs, and the Program Table exactly as you do, but can't edit anything. Access is enforced server-side (Firestore security rules), not just hidden in the UI. The share link only works once at least one email has been added.
+- **Share with a coach**: Turn on "Anyone with the link can view" for a profile and send the link. It opens that one profile read-only (maxes, logs, exercises, notes, Program Table) and updates live, with no account or sign-in. Turning sharing off ends access, enforced server-side by the Firestore security rules. The link can be forwarded, and turning sharing back on makes the same link work again.
 
 ### Customization
 - **Edit any exercise**: Change name, sets, reps, intensity, type (percentage / RPE / other), which 1RM it references (hidden on a custom profile without SBD tracking, since there's no 1RM to reference), and a free-text note (e.g. equipment used) shown in small text under the exercise name.
@@ -72,11 +72,15 @@ npm run android:open # or open the project in Android Studio
 - For Google sign-in, the signing key's SHA-1 must be registered on the Firebase Android app, and the web API key must allow `https://localhost/*` (the app's page address).
 
 ### Tests
-`npm test` runs the real `app.js` against a fake page and an in-memory Firebase (`tests/harness.mjs`). It needs Node.js only, no `npm install`.
+- `npm test` runs the real `app.js` against a fake page and an in-memory Firebase (`tests/harness.mjs`). It needs Node.js only, no `npm install`.
+- `npm run test:rules` tests `firestore.rules` in the local Firestore emulator.
+- `npm run dev` serves a test copy of the website at http://localhost:8090, connected to local Auth and Firestore emulators. Nothing touches the real project, and all test data is gone when it stops.
+
+The last two need `npm install`, the Firebase CLI (`firebase-tools`) and JDK 21.
 
 ## Data
 - Your maxes, logs, plate settings, custom exercises, and tracked-lift registry sync to your account via Firebase (Auth + Firestore), with a local cache so the app keeps working offline.
-- Each account can hold multiple profiles (`users/{uid}/profiles/{profileId}`) and any number of saved blueprints (`users/{uid}/blueprints/{blueprintId}`); a profile can optionally list coach emails (`viewerEmails`) granted read-only access.
+- Each account can hold multiple profiles (`users/{uid}/profiles/{profileId}`) and any number of saved blueprints (`users/{uid}/blueprints/{blueprintId}`); a profile with `linkSharing: true` can be read by anyone who has its link.
 - Program structure extracted from the official LiftVault / TSA spreadsheet.
 
 ## Firebase setup (for developers)
@@ -111,7 +115,7 @@ This app needs its own Firebase project with Authentication and Firestore enable
    npx firebase use --add        # select your project, e.g. as the "default" alias
    npx firebase deploy --only firestore:rules
    ```
-   `firestore.rules` allows a profile to be read by its owner or by any signed-in user whose email is listed in that profile's `viewerEmails` (the coach-sharing feature); writes remain owner-only. `firestore.indexes.json` is empty — this app doesn't need any composite indexes.
+   `firestore.rules` allows a profile to be read by its owner, or by anyone who knows its address while the profile's `linkSharing` is true (link sharing). Listing profiles and all writes are owner-only. `firestore.indexes.json` is empty — this app doesn't need any composite indexes.
 
 7. **(Optional) Firebase Hosting.** `firebase.json` already declares a hosting config pointing at the repo root, if you'd rather deploy there than to GitHub Pages: `npx firebase deploy --only hosting`.
 

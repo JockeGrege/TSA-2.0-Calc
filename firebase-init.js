@@ -81,7 +81,7 @@ const DEFAULT_PROFILE_DATA = {
   trackSbd: true,
   weekTitles: {},
   hidden: false,
-  viewerEmails: [],
+  linkSharing: false,
   plateSettings: {
     barbellKg: 20,
     barbellLb: 45,
@@ -224,7 +224,7 @@ async function listProfiles(uid, { preferCache = false } = {}) {
   // An empty list never counts as usable: every account has at least one profile.
   if (!snap || snap.empty) snap = await readDocs(profilesCollectionRef(uid), { allowEmpty: false });
   const profiles = [];
-  snap.forEach((d) => profiles.push({ id: d.id, name: d.data().name || "Untitled", hidden: !!d.data().hidden }));
+  snap.forEach((d) => profiles.push({ id: d.id, name: d.data().name || "Untitled", hidden: !!d.data().hidden, linkSharing: d.data().linkSharing === true }));
   return profiles;
 }
 
@@ -320,17 +320,23 @@ async function loadBlueprintData(uid, blueprintId) {
   return snap.exists() ? snap.data() : null;
 }
 
-async function setViewerEmails(uid, profileId, emails) {
+// Anyone with the link can read the profile while this is on (see firestore.rules). Sharing used to be a list of coach
+// emails; that list is emptied here, so nobody's address can be read through the link.
+async function setLinkSharing(uid, profileId, on) {
   applyLocally(setDoc(
     profileDocRef(uid, profileId),
-    { viewerEmails: emails, updatedAt: serverTimestamp() },
-    { mergeFields: ['viewerEmails', 'updatedAt'] }
-  ), "the sharing list");
+    { linkSharing: !!on, viewerEmails: [], updatedAt: serverTimestamp() },
+    { mergeFields: ['linkSharing', 'viewerEmails', 'updatedAt'] }
+  ), "the sharing setting");
 }
 
-function watchCurrentProfile(uid, profileId, callback) {
+// onError: the server ended access, e.g. because the owner of a shared profile turned sharing off.
+function watchCurrentProfile(uid, profileId, callback, onError) {
   return onSnapshot(profileDocRef(uid, profileId), (snap) => {
     if (snap.exists()) callback(snap.data());
+  }, (e) => {
+    console.warn('Profile listener stopped', e);
+    onError?.(e);
   });
 }
 
@@ -388,7 +394,7 @@ window.Firebase = {
   renameBlueprint,
   deleteBlueprint,
   loadBlueprintData,
-  setViewerEmails,
+  setLinkSharing,
   onWriteError,
   watchCurrentProfile,
   importLegacyLocalStorageIfNeeded

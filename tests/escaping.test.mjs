@@ -23,6 +23,7 @@ const hostile = () => profile({
     [`x${MARK}`]: { label: 'Bad id', color: 'red', isMain: true }
   },
   weekTitles: { 1: MARK },
+  linkSharing: true,
   viewerEmails: [MARK],
   plateSettings: {
     barbellKg: MARK, barbellLb: MARK, collars: MARK,
