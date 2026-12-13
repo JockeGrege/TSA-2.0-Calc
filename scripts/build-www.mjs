@@ -8,7 +8,7 @@ import { join } from 'node:path';
 const FIREBASE_VERSION = '12.18.0';
 const CDN = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/`;
 const SDK_FILES = ['firebase-app.js', 'firebase-auth.js', 'firebase-firestore.js'];
-const WEB_FILES = ['index.html', 'app.js', 'styles.css', 'manifest.json', 'program_data.json', 'firebase-config.js', 'firebase-init.js', 'library.js', 'workouts.js'];
+const WEB_FILES = ['index.html', 'app.js', 'styles.css', 'manifest.json', 'program_data.json', 'firebase-config.js', 'firebase-init.js', 'library.js', 'workouts.js', 'machines.js', 'machine-editor.js'];
 
 const root = new URL('..', import.meta.url).pathname;
 const out = join(root, 'www');

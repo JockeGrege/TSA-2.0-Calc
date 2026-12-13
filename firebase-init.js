@@ -345,6 +345,47 @@ async function deleteScheme(uid, schemeId) {
   applyLocally(deleteDoc(schemeDocRef(uid, schemeId)), "the progression's deletion");
 }
 
+// The person's machines and what their numbers really weigh (see machines.js for what's in one).
+function machineDocRef(uid, machineId) {
+  return doc(db, "users", uid, "equipment", machineId);
+}
+
+// A machine's large picture is a document of its own beside it, so that typing in the editor doesn't upload it every time.
+// The small one (thumb) is in the machine itself.
+function machinePictureRef(uid, machineId) {
+  return doc(db, "users", uid, "equipment", `${machineId}-picture`);
+}
+
+// Calls back with all of them: the device's copy first, then after every change, also from another device.
+function watchMachines(uid, callback) {
+  machines = null;
+  return onSnapshot(collection(db, "users", uid, "equipment"),
+    (snap) => {
+      const docs = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+      const pictures = new Map(docs.filter((d) => d.pictureOf).map((d) => [d.pictureOf, d.picture]));
+      machines = docs.filter((d) => !d.pictureOf);
+      callback(machines.map((m) => ({ ...m, picture: pictures.get(m.id) ?? null })));
+    },
+    (e) => console.warn("Machines unavailable", e));
+}
+
+async function saveMachine(uid, { picture, ...machine }) {
+  applyLocally(setDoc(machineDocRef(uid, machine.id), { ...machine, updatedAt: serverTimestamp() }), "the machine");
+  machinesChanged([...(machines ?? []).filter((m) => m.id !== machine.id), machine], machine.id);
+}
+
+async function deleteMachine(uid, machineId) {
+  applyLocally(deleteDoc(machineDocRef(uid, machineId)), "the machine's deletion");
+  machinesChanged((machines ?? []).filter((m) => m.id !== machineId), machineId);
+  saveMachinePicture(uid, machineId, null);
+}
+
+// picture: a data URL, or null to remove it.
+async function saveMachinePicture(uid, machineId, picture) {
+  const ref = machinePictureRef(uid, machineId);
+  applyLocally(picture ? setDoc(ref, { pictureOf: machineId, picture, updatedAt: serverTimestamp() }) : deleteDoc(ref), "the picture");
+}
+
 // What the person wrote or chose for exercises, the same in every profile: { exerciseId: { name, note, category, sides } }.
 async function loadExerciseDetails(uid) {
   const snap = await readDocs(collection(db, "users", uid, "exercises"), { allowEmpty: true });
@@ -370,8 +411,27 @@ async function saveBoardColors(uid, boardColors) {
 // A shared profile has a read-only copy at shares/{code}, where code is the random part of its link. The profile's own
 // shareCode says which code is current; firestore.rules refuses every other one. Each time sharing is turned on it
 // gets a new code, so old links never work again. Changes to a profile are written to its copy as well.
-const SHARED_FIELDS = ["name", "maxes", "rounding", "customExercises", "e1rms", "logs", "plateSettings", "trackedLifts", "trackSbd", "weekTitles"];
+const SHARED_FIELDS = ["name", "maxes", "rounding", "customExercises", "e1rms", "machines", "logs", "plateSettings", "trackedLifts", "trackSbd", "weekTitles"];
 const shareCodes = new Map(); // profile id -> current code, kept up to date from every profile read below
+const chosenMachines = new Map(); // profile id -> { exercise name: machine id }, kept up to date in the same way
+
+// The copy also has the machines its exercises are on, as machineList, so a coach sees what was set. Without the pictures
+// and the person's own notes.
+let machines = null; // the account's, once loaded
+const SHARED_MACHINE_FIELDS = ["id", "name", "kind", "settings", "plates", "readings", "coefficients", "fixed"];
+function machinesFor(chosen) {
+  const used = new Set(Object.values(chosen || {}));
+  return machines.filter((m) => used.has(m.id))
+    .map((m) => Object.fromEntries(SHARED_MACHINE_FIELDS.filter((f) => m[f] !== undefined).map((f) => [f, m[f]])));
+}
+
+function machinesChanged(list, machineId) {
+  machines = list;
+  shareCodes.forEach((code, profileId) => {
+    const chosen = chosenMachines.get(profileId);
+    if (Object.values(chosen || {}).includes(machineId)) updateSharedCopy(profileId, { machines: chosen });
+  });
+}
 
 function shareDocRef(code) {
   return doc(db, "shares", code);
@@ -379,6 +439,7 @@ function shareDocRef(code) {
 
 function rememberShareCode(snap) {
   const code = snap.data().shareCode;
+  chosenMachines.set(snap.id, snap.data().machines);
   if (code) shareCodes.set(snap.id, code);
   else shareCodes.delete(snap.id);
   return code || null;
@@ -393,6 +454,10 @@ function sharedFieldsOf(data) {
 function updateSharedCopy(profileId, data) {
   const code = shareCodes.get(profileId);
   const changes = sharedFieldsOf(data);
+  if (data.machines) {
+    chosenMachines.set(profileId, data.machines);
+    if (machines) changes.machineList = machinesFor(data.machines);
+  }
   if (!code || !Object.keys(changes).length) return;
   updateDoc(shareDocRef(code), changes).catch((e) => console.warn("Updating the shared copy failed", e));
 }
@@ -404,11 +469,15 @@ async function setLinkSharing(uid, profileId, on) {
   if (!snap.exists()) throw new Error("Profile not found");
   const oldCode = rememberShareCode(snap);
   const code = on ? doc(collection(db, "shares")).id : null;
+  if (on && !machines) {
+    const all = await readDocs(collection(db, "users", uid, "equipment"), { allowEmpty: true });
+    machines = all.docs.map((d) => ({ ...d.data(), id: d.id })).filter((d) => !d.pictureOf);
+  }
   const batch = writeBatch(db);
   // viewerEmails: sharing used to be a list of coach emails; it has no use any more.
   batch.set(ref, { shareCode: code, viewerEmails: [], updatedAt: serverTimestamp() }, { mergeFields: ["shareCode", "viewerEmails", "updatedAt"] });
   if (oldCode) batch.delete(shareDocRef(oldCode));
-  if (code) batch.set(shareDocRef(code), { ownerUid: uid, profileId, ...sharedFieldsOf(snap.data()) });
+  if (code) batch.set(shareDocRef(code), { ownerUid: uid, profileId, ...sharedFieldsOf(snap.data()), machineList: machinesFor(snap.data().machines) });
   applyLocally(batch.commit(), "the sharing setting");
   if (code) shareCodes.set(profileId, code);
   else shareCodes.delete(profileId);
@@ -475,6 +544,10 @@ window.Firebase = {
   listSchemes,
   saveScheme,
   deleteScheme,
+  watchMachines,
+  saveMachine,
+  deleteMachine,
+  saveMachinePicture,
   loadExerciseDetails,
   saveExerciseDetails,
   loadBoardColors,

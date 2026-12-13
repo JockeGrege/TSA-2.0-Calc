@@ -4,7 +4,7 @@
  */
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 // True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
 const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const HEADER_BRAND = '<span class="header-brand" role="img" aria-label="Anvil"></span>';
@@ -104,6 +104,7 @@ const state = {
   viewHistory: [], // back-stack of prior views; goBack() pops it
   currentWeek: null,
   currentDayIdx: 0,
+  machineId: null, // the one open in the 'machine' view
   maxes: {
     squat: { weight: '', reps: '', rpe: '', e1rm: null },
     bench: { weight: '', reps: '', rpe: '', e1rm: null },
@@ -114,7 +115,12 @@ const state = {
   // or full custom days stored
   customExercises: {}, // week -> dayIdx -> array of exercises (full override if present)
   e1rms: {}, // exercise name -> its e1RM in real kg. Not for squat, bench and deadlift: those are in maxes
-  logs: {}, // "week-dayIdx-exIdx" -> { weightUsed, repsDone, rpe }
+  machines: {}, // exercise name -> id of the machine it's done on
+  machineList: null, // the account's machines (see machines.js), or null until they're loaded
+  machinesUnsubscribe: null,
+  // "week-dayIdx-exIdx" -> { weightUsed, repsDone, rpe }. On a machine also { machine, realKg, plates }: its id, what weightUsed, the
+  // machine's number, was in real weight then, and the plates on top of it, such as [1.25]. realKg includes them.
+  logs: {},
   editing: null, // { week, dayIdx, exIdx } or 'add'
 
   // Plate calculator settings (persisted, synced like maxes/rounding)
@@ -434,7 +440,7 @@ function computeLiftProgress(key) {
         if (!matches) return;
         const log = state.logs[getLogKey(week, dayIdx, exIdx)];
         if (!log) return;
-        const e1rm = estimate1RM(log.weightUsed, log.repsDone, log.rpe);
+        const e1rm = estimate1RM(loggedRealKg(log), log.repsDone, log.rpe);
         if (e1rm != null && (best == null || e1rm > best.value)) {
           best = { value: e1rm, dayIdx, exIdx, log };
         }
@@ -661,7 +667,7 @@ function showProgressPointDetail(key, week) {
     const log = point.log || {};
     body = `
       <div class="form-group"><label>Day</label><p class="log-readonly-value">${dayName} (Week ${week})</p></div>
-      <div class="form-group"><label>Logged</label><p class="log-readonly-value">${escapeHtml(log.weightUsed || '—')} × ${escapeHtml(log.repsDone || '—')}${log.rpe ? ` @RPE ${escapeHtml(log.rpe)}` : ''}</p></div>
+      <div class="form-group"><label>Logged</label><p class="log-readonly-value">${loggedWeightHtml(log)} × ${escapeHtml(log.repsDone || '—')}${log.rpe ? ` @RPE ${escapeHtml(log.rpe)}` : ''}</p></div>
       <div class="form-group"><label>Estimated 1RM</label><p class="log-readonly-value">${point.value}</p></div>
       <button class="btn btn-primary btn-block mt-4" onclick="closeModal();goToWeekDay(${week}, ${point.dayIdx});">Go to Day</button>
     `;
@@ -919,6 +925,9 @@ function render() {
   } else if (state.view === 'board' || state.view === 'scheme') {
     headerTitle.textContent = 'Board';
     mainEl.innerHTML = '';
+  } else if (state.view === 'machines' || state.view === 'machine') {
+    headerTitle.textContent = state.view === 'machines' ? 'Machines' : 'Machine';
+    renderMachines();
   } else if (state.view === 'plates') {
     headerTitle.textContent = 'Plate Calculator';
     renderPlateCalculator();
@@ -1172,7 +1181,7 @@ function renderTableViewDayTable(week, dayIdx, day) {
         <td>${escapeHtml(ex.reps || '—')}</td>
         <td>${escapeHtml(ex.intensity || '—')}</td>
         <td>${load ?? escapeHtml(ex.targetKg ?? '—')}</td>
-        <td class="col-logged">${escapeHtml(log.weightUsed || '—')}</td>
+        <td class="col-logged">${loggedWeightHtml(log)}</td>
         <td class="col-logged">${escapeHtml(log.repsDone || '—')}</td>
         <td class="col-logged">${log.rpe ? `<span class="badge ${rpeColorClass(log.rpe)}">${escapeHtml(log.rpe)}</span>` : '—'}</td>
       </tr>
@@ -1294,7 +1303,8 @@ function renderDay() {
               ? `<p class="log-readonly-value">${escapeHtml(log.weightUsed || '—')}</p>`
               : `<input type="text" inputmode="decimal" placeholder="—"
               value="${escapeHtml(log.weightUsed || '')}"
-              onchange="this.value = saveLog(${week},${dayIdx},${exIdx},'weightUsed',this.value)" />`}
+              oninput="showLoggedMachine(${week},${dayIdx},${exIdx},this.value)"
+              onchange="this.value = saveLog(${week},${dayIdx},${exIdx},'weightUsed',this.value); showLoggedMachine(${week},${dayIdx},${exIdx})" />`}
           </div>
           <div>
             <label>Reps Done</label>
@@ -1315,6 +1325,7 @@ function renderDay() {
               onchange="this.value = saveLog(${week},${dayIdx},${exIdx},'rpe',this.value); this.className = rpeColorClass(this.value);" />`}
           </div>
         </div>
+        <div class="log-machine" id="log-machine-${logKey}">${loggedMachineHtml(week, dayIdx, exIdx, log)}</div>
       </div>
     `;
   });
@@ -1523,6 +1534,7 @@ function renderProfiles() {
     <p class="note" style="margin:4px 0 12px;">Choose your own setup — with or without Squat/Bench/Deadlift tracking, and your own week names.</p>
     <button class="btn btn-secondary btn-block mt-2" onclick="openDuplicateProfileModal()">Duplicate Current Profile</button>
     <button class="btn btn-secondary btn-block mt-2" onclick="openManageBlueprintsModal()">Manage Blueprints</button>
+    <button class="btn btn-secondary btn-block mt-2" onclick="navigateTo('machines')">Machines</button>
     <button class="btn btn-secondary btn-block mt-2" onclick="importProfileHandler()">Import Profile from File</button>
     ${IS_NATIVE ? '' : '<button class="btn btn-secondary btn-block mt-2 board-entry" onclick="goBoard()">Open Board</button>'}
     ${themeSection}
@@ -1845,7 +1857,8 @@ function resetNavigationToRoot() {
 if (IS_NATIVE) {
   const NativeApp = window.Capacitor.registerPlugin('App');
   NativeApp.addListener('backButton', () => {
-    if (isNoteFullScreen()) toggleNoteFullScreen();
+    if (isPictureOpen()) closePicture();
+    else if (isNoteFullScreen()) toggleNoteFullScreen();
     else if (!document.getElementById('modal-overlay').classList.contains('hidden')) closeModal();
     else if (state.view !== 'home' && state.view !== 'auth') goBack();
     else NativeApp.minimizeApp();
@@ -1854,6 +1867,7 @@ if (IS_NATIVE) {
 
 window.addEventListener('popstate', () => {
   if (suppressPopstate) { suppressPopstate = false; return; }
+  if (isPictureOpen()) { removePicture(); return; }
   if (isNoteFullScreen()) { setNoteFullScreen(false); return; }
   if (!document.getElementById('modal-overlay').classList.contains('hidden')) {
     performCloseModal();
@@ -1913,6 +1927,214 @@ function goPlates() {
   navigateTo('plates');
 }
 
+// ========== MACHINES ==========
+let machineMath = null; // machines.js, once loaded. Cards show real weights until then
+
+async function loadMachineMath() {
+  try {
+    machineMath ??= await import('./machines.js');
+  } catch (e) {
+    console.warn('Could not load the machines', e);
+  }
+  return machineMath;
+}
+
+// In the background: starting the app doesn't wait for it.
+async function watchMachines(uid) {
+  stopWatchingMachines();
+  if (!await loadMachineMath()) return;
+  if (state.user?.uid !== uid || state.machinesUnsubscribe) return;
+  state.machinesUnsubscribe = window.Firebase.watchMachines(uid, (list) => {
+    state.machineList = list.map((m) => ({ ...machineMath.newMachine(m.id), ...m }));
+    if (state.view === 'machines' || (state.view === 'day' && !mainEl.contains(document.activeElement))) render();
+  });
+}
+
+function stopWatchingMachines() {
+  state.machinesUnsubscribe?.();
+  state.machinesUnsubscribe = null;
+  state.machineList = null;
+}
+
+const machineById = (id) => state.machineList?.find((m) => m.id === id) ?? null;
+
+// The machine an exercise is done on, or null. Squat, bench and deadlift are on a bar.
+const machineOf = (ex) => (ex.lift ? null : machineById(state.machines[exerciseName(ex.name)]));
+const machineName = (machine) => machine.name || 'Unnamed machine';
+
+// What to set the machine to for a real weight: "40 kg (28.6 kg real)". null if it can't be worked out.
+function machineWeightHtml(machine, real) {
+  const found = machineMath?.settingFor(machine, real);
+  if (!found) return null;
+  const inReal = machine.kind === 'direct' ? '' : ` (${found.estimate ? '~' : ''}${found.kg} kg real)`;
+  return `<strong>${found.setting}${found.plate ? ` + ${found.plate}` : ''}</strong> kg${inReal}${found.limit ? `, its ${found.limit}. Target ${escapeHtml(real)} kg real` : ''}`;
+}
+
+function chooseMachine(name, id) {
+  const key = exerciseName(name);
+  if ((state.machines[key] ?? null) === id) return;
+  const { [key]: _, ...others } = state.machines;
+  state.machines = id ? { ...others, [key]: id } : others;
+  window.Firebase.saveProfileData(state.user.uid, state.profileId, { machines: state.machines }, { waitForServer: false });
+}
+
+// The Machine field in the exercise form. The choice is kept in state.editing until the form is saved.
+function drawMachineField() {
+  const { machineId } = state.editing;
+  const chosen = machineById(machineId);
+  const row = (id, name, about, machine = null) => `<div class="machine-option">${machine ? thumbButton(machine) : ''}
+    <button type="button" role="option" aria-selected="${(chosen?.id ?? '') === id}" data-machine="${escapeHtml(id)}"><strong>${escapeHtml(name)}</strong><span>${about}</span></button></div>`;
+  document.getElementById('edit-machine').innerHTML = `
+    <div class="machine-chosen">${chosen?.thumb ? thumbButton(chosen) : ''}<button type="button" class="machine-choice" id="edit-machine-button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="edit-machine-label edit-machine-button">${escapeHtml(chosen ? machineName(chosen) : 'No machine')}</button></div>
+    <div class="machine-menu hidden" id="edit-machine-menu" role="listbox">
+      ${row('', 'No machine', 'Shows the real weight')}
+      ${[...state.machineList ?? []].sort((a, b) => machineName(a).localeCompare(machineName(b))).map((m) => row(m.id, machineName(m), m.kind === 'direct' ? '1:1' : 'Measured', m)).join('')}
+      <div class="machine-option"><button type="button" data-new-machine><strong>New machine</strong><span>Leaves this form without saving it</span></button></div>
+    </div>
+    <p class="note" id="edit-machine-weight"></p>`;
+  const menu = document.getElementById('edit-machine-menu');
+  const button = document.getElementById('edit-machine-button');
+  button.onclick = () => button.setAttribute('aria-expanded', !menu.classList.toggle('hidden'));
+  menu.onclick = (e) => {
+    const option = e.target.closest('button');
+    if (!option || 'picture' in option.dataset) return;
+    if ('newMachine' in option.dataset) { createMachineFor(document.getElementById('edit-name').value); return; }
+    state.editing.machineId = option.dataset.machine || null;
+    state.editing.machinePicked = true;
+    drawMachineField();
+    document.getElementById('edit-machine-button').focus();
+  };
+  document.getElementById('edit-machine').onclick = (e) => {
+    const picture = e.target.closest('[data-picture]');
+    if (picture) openPicture(machineById(picture.dataset.picture));
+  };
+  showMachineWeight();
+}
+
+// A machine's picture, small. Tapping it shows it large.
+const thumbButton = (m) => (m.thumb
+  ? `<button type="button" class="machine-thumb" data-picture="${escapeHtml(m.id)}" aria-label="Show the picture of ${escapeHtml(machineName(m))}"><img src="${escapeHtml(m.thumb)}" alt="" /></button>`
+  : '<i class="machine-thumb"></i>');
+
+// Below the field: what the target comes to on the machine.
+function showMachineWeight() {
+  const machine = machineById(state.editing.machineId);
+  const target = document.getElementById('edit-target');
+  const kg = parseFloat((target.value || target.placeholder || '').replace(',', '.'));
+  document.getElementById('edit-machine-weight').innerHTML = !machine ? ''
+    : !(kg > 0) ? 'Shows what to set once there is a target in real kg.'
+    : machineWeightHtml(machine, kg) ?? 'This machine needs its settings and readings first.';
+}
+
+let machineFor = null; // a new machine being made for an exercise: { id, choose(id) }. Chosen for it once there's something to save
+
+function createMachineFor(name) {
+  performCloseModal();
+  state.machineId = crypto.randomUUID();
+  machineFor = name.trim() ? { id: state.machineId, choose: (id) => chooseMachine(name, id) } : null;
+  // The form's step back in the browser's history is now the editor's.
+  state.viewHistory.push(state.view);
+  state.view = 'machine';
+  render();
+}
+
+let machineEditor = null;
+
+// What a machine's number is in real weight: machine-editor.js, loaded when it's first opened.
+async function renderMachines() {
+  const { uid } = state.user;
+  const { view, machineId } = state;
+  let editor;
+  try {
+    editor = machineEditor = await import('./machine-editor.js');
+  } catch (e) {
+    console.warn('Could not load the machines page', e);
+    mainEl.innerHTML = '<div class="empty-state"><p>Could not open this page. Check your connection and try again.</p></div>';
+    return;
+  }
+  if (state.view !== view || state.machineId !== machineId || state.user?.uid !== uid) return;
+  editor.show(mainEl, view, view === 'machine' ? machineId : null, {
+    uid,
+    machines: () => state.machineList,
+    save: (machine) => {
+      state.machineList = [...state.machineList.filter((m) => m.id !== machine.id), machine];
+      window.Firebase.saveMachine(uid, machine);
+      if (machineFor?.id === machine.id) { machineFor.choose(machine.id); machineFor = null; }
+    },
+    remove: (id) => {
+      state.machineList = state.machineList.filter((m) => m.id !== id);
+      window.Firebase.deleteMachine(uid, id);
+    },
+    savePicture: (id, picture) => window.Firebase.saveMachinePicture(uid, id, picture),
+    openPicture,
+    photoUsed: deleteCameraFiles,
+    isNative: IS_NATIVE,
+    pictureToJpeg: IS_NATIVE ? pictureToJpeg : null,
+    toast: showToast,
+    open: (id) => { state.machineId = id; navigateTo('machine'); },
+    askToDelete: askToDeleteMachine
+  });
+}
+
+// The phone's photos are often HEIC, which only Android itself can read (PictureConverterPlugin.java).
+async function pictureToJpeg(file) {
+  const address = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+  const { data } = await nativePlugins().PictureConverter.toJpeg({ data: address.slice(address.indexOf(',') + 1) });
+  return `data:image/jpeg;base64,${data}`;
+}
+
+// The Android app's camera leaves the full-size photo in a folder of the app's own. Only the small copies are needed.
+function deleteCameraFiles() {
+  if (!IS_NATIVE) return;
+  nativePlugins().Filesystem.rmdir({ path: 'Pictures', directory: 'EXTERNAL', recursive: true })
+    .catch(() => { /* the picture didn't come from the camera */ });
+}
+
+// A machine's picture over the whole screen. A tap, Escape or back closes it.
+const isPictureOpen = () => !!document.querySelector('.picture-view');
+function openPicture(machine) {
+  const view = document.createElement('button');
+  view.className = 'picture-view';
+  view.setAttribute('aria-label', 'Close the picture');
+  view.innerHTML = `<img src="${escapeHtml(machine.picture ?? machine.thumb)}" alt="${escapeHtml(machineName(machine))}" />`;
+  view.onclick = closePicture;
+  view.onkeydown = (e) => {
+    if (e.key !== 'Escape') return;
+    e.stopPropagation(); // only this, not also what's under it
+    closePicture();
+  };
+  document.body.append(view);
+  view.focus();
+  pushHistoryEntry();
+}
+const removePicture = () => document.querySelector('.picture-view').remove();
+function closePicture() {
+  removePicture();
+  consumeHistoryEntry();
+}
+
+function askToDeleteMachine(name, yes) {
+  const users = Object.keys(state.machines).filter((exercise) => state.machines[exercise] === state.machineId);
+  beginInfoModal({ mode: 'delete-machine' }, 'Delete this machine?');
+  document.getElementById('modal-body').innerHTML = `<p>${escapeHtml(name)}</p>
+    ${users.length ? `<p class="mt-2">In this profile it's used for ${escapeHtml(users.join(', '))}. Those cards go back to the real weight.</p>` : ''}
+    <button id="confirm-delete" class="btn btn-danger btn-block mt-4">Delete</button>`;
+  document.getElementById('confirm-delete').onclick = () => {
+    performCloseModal();
+    yes();
+    performGoBack();
+    // One step for the window and one for the editor: two calls would be answered as if the second were the person's own.
+    suppressPopstate = true;
+    history.go(-2);
+  };
+  openModalOverlay();
+}
+
 // The board (exercises and their progression schemes) is website only and loaded when it's first opened.
 let board = null;
 let boardOpen = false;
@@ -1927,6 +2149,7 @@ async function goBoard(exerciseId = null) {
     return;
   }
   boardExercise = exerciseId;
+  resumeBoard = false;
   navigateTo('board');
 }
 
@@ -1968,6 +2191,7 @@ function updateBoard() {
     resumeBoard = false;
     const { uid } = state.user;
     flushPendingSave(); // so it shows the latest edit
+    machineEditor?.leave();
     board.open({
       profiles: state.profiles,
       profileId: state.profileId,
@@ -1984,6 +2208,15 @@ function updateBoard() {
       },
       weightFromE1rm,
       estimate1RM,
+      machines: () => state.machineList ?? [],
+      settingFor: (machine, real) => machineMath?.settingFor(machine, real),
+      openPicture,
+      openMachines: () => navigateTo('machines'),
+      newMachine: (choose) => {
+        state.machineId = crypto.randomUUID();
+        machineFor = { id: state.machineId, choose };
+        navigateTo('machine');
+      },
       toast: showToast,
       listSchemes: () => window.Firebase.listSchemes(uid),
       saveScheme: (scheme) => window.Firebase.saveScheme(uid, scheme),
@@ -1997,6 +2230,7 @@ function updateBoard() {
     });
   } else if (!shouldBeOpen && boardOpen) {
     board.close();
+    resumeBoard = state.view === 'machines' || state.view === 'machine'; // back from there it's as it was
   }
   if (shouldBeOpen) board.showPage(state.view);
   boardOpen = shouldBeOpen;
@@ -2092,6 +2326,7 @@ function applyProfileData(data) {
   state.trackedLifts = cleanTrackedLifts(data.trackedLifts);
   state.trackSbd = data.trackSbd !== false;
   state.weekTitles = data.weekTitles || defaults.weekTitles;
+  state.machines = data.machines || {}; // like links, saved only when one changes
   state.links = data.links || {}; // exercises connected to a progression; saved only when one changes
 }
 
@@ -2496,7 +2731,7 @@ async function duplicateProfileHandler(name) {
   try {
     // The board's fields are part of the program too. They aren't kept in state.
     const saved = await window.Firebase.loadProfileData(state.user.uid, state.profileId);
-    for (const field of ['links', 'boardLayout']) if (saved?.[field]) seed[field] = saved[field];
+    for (const field of ['links', 'machines', 'boardLayout']) if (saved?.[field]) seed[field] = saved[field];
     await window.Firebase.createProfile(state.user.uid, name, seed);
     await refreshProfilesAndToast('Profile duplicated');
   } catch (e) {
@@ -2875,7 +3110,7 @@ async function deleteProfileHandler(profileId) {
 // ========== LOGGING ==========
 function sanitizeNonNegativeDecimal(value) {
   if (value == null || value === '') return '';
-  const num = parseFloat(String(value).replace(/[^0-9.\-]/g, ''));
+  const num = parseFloat(String(value).replace(',', '.').replace(/[^0-9.\-]/g, ''));
   if (isNaN(num)) return '';
   return String(Math.max(0, num));
 }
@@ -2889,7 +3124,7 @@ function sanitizeNonNegativeInt(value) {
 
 function sanitizeRPEValue(value) {
   if (value == null || value === '') return '';
-  const num = parseFloat(String(value).replace(/[^0-9.\-]/g, ''));
+  const num = parseFloat(String(value).replace(',', '.').replace(/[^0-9.\-]/g, ''));
   if (isNaN(num)) return '';
   return String(Math.min(10, Math.max(1, num)));
 }
@@ -2903,9 +3138,128 @@ function saveLog(week, dayIdx, exIdx, field, value) {
 
   const key = getLogKey(week, dayIdx, exIdx);
   if (!state.logs[key]) state.logs[key] = {};
-  state.logs[key][field] = sanitized;
+  if (field === 'weightUsed') {
+    const { machine: _, realKg: __, plates, ...others } = state.logs[key];
+    state.logs[key] = { ...others, ...weightOnMachine(getExercises(week, dayIdx)[exIdx], sanitized, plates) };
+  } else {
+    state.logs[key][field] = sanitized;
+  }
   saveState();
   return sanitized;
+}
+
+// What a log keeps of a weight: with a machine, its number counts as that machine's.
+const platesOf = (log) => (Array.isArray(log.plates) ? log.plates : []);
+const plateSum = (plates) => plates.reduce((sum, kg) => sum + Number(kg), 0);
+const realOnMachine = (machine, log) => machineMath.realWeight(machine, Number(log.weightUsed), plateSum(platesOf(log)));
+const withPlates = (log) => escapeHtml([log.weightUsed, ...platesOf(log)].join(' + '));
+
+function weightOnMachine(ex, weightUsed, plates = []) {
+  const id = ex.lift ? null : state.machines[exerciseName(ex.name)];
+  const machine = machineById(id);
+  if (!weightUsed || !id || (state.machineList && !machine)) return { weightUsed };
+  const log = { weightUsed, machine: id, ...(plates.length ? { plates } : {}) };
+  const real = machine && realOnMachine(machine, log);
+  return { ...log, ...(real ? { realKg: real.kg } : {}) };
+}
+
+// The real weight of a log, for the charts and e1RM. null if its machine wasn't measured then and still isn't.
+function loggedRealKg(log) {
+  if (!log.machine) return log.weightUsed;
+  const machine = machineById(log.machine);
+  return log.realKg ?? (machine && realOnMachine(machine, log)?.kg) ?? null;
+}
+
+function loggedWeightHtml(log) {
+  const real = log.machine ? loggedRealKg(log) : null;
+  return (log.weightUsed ? withPlates(log) : '—') + (real != null && Number(real) !== Number(log.weightUsed) ? ` (${escapeHtml(real)} real)` : '');
+}
+
+// Below the log's fields: "40 kg on STC Cable machine = 28.6 kg real".
+function loggedMachineHtml(week, dayIdx, exIdx, log) {
+  if (!log.weightUsed || (state.readOnly && !log.machine)) return '';
+  const weight = escapeHtml(log.weightUsed);
+  if (!log.machine) {
+    // Logged before the exercise had a machine. Only the person knows what the number was.
+    const now = machineOf(getExercises(week, dayIdx)[exIdx]);
+    return now?.kind !== 'measured' ? '' : `${weight} counts as real kg. <button onclick="loggedOnMachine(${week},${dayIdx},${exIdx})">It was on ${escapeHtml(machineName(now))}</button>`;
+  }
+  const machine = machineById(log.machine);
+  if (machine?.kind === 'direct' && !(machine.settings.length && machine.plates?.length)) return '';
+  const name = machine ? escapeHtml(machineName(machine)) : 'the machine';
+  const real = loggedRealKg(log);
+  if (real == null) return machine ? `${name} isn't measured yet, so the real weight is unknown.` : '';
+  const about = machine && realOnMachine(machine, log)?.estimate ? 'about ' : '';
+  const line = `${withPlates(log)} kg on ${name} = <strong>${about}${escapeHtml(real)} kg real</strong>`;
+  const settings = machine?.settings ?? [];
+  const typed = Number(log.weightUsed);
+  if (state.readOnly || !settings.length || settings.includes(typed)) return line + plateChipsHtml(week, dayIdx, exIdx, log, machine);
+  // Not a weight it has: the nearest one below and above, to tap.
+  const near = [settings.filter((s) => s < typed).at(-1), settings.find((s) => s > typed)].filter((s) => s != null).map((s) => [s]);
+  // "41.25" is also 40 with a plate of 1.25.
+  const plate = machine.plates?.find((p) => settings.includes(typed - p));
+  if (plate) near.unshift([typed - plate, plate]);
+  // Without preventDefault the field loses focus first, which redraws this line, and the tap would miss.
+  const options = near.map(([s, p = 0]) => `<button class="log-option" onmousedown="event.preventDefault()" onclick="useLoggedWeight(${week},${dayIdx},${exIdx},${Number(s)},${Number(p)})"><strong>${Number(s)}${p ? ` + ${Number(p)}` : ''} kg</strong> (${escapeHtml(machineMath.realWeight(machine, s, p).kg)} real)</button>`);
+  return `${line}. ${weight} isn't one of its weights. Did you mean:<div class="log-options">${options.join('')}</div>`;
+}
+
+let platesOpen = null; // the log whose plates are shown to choose from
+
+// A button that opens the plates the machine has. Each can be on or off.
+function plateChipsHtml(week, dayIdx, exIdx, log, machine) {
+  if (!machine) return ''; // deleted, or a coach's view
+  const on = platesOf(log);
+  const plates = [...new Set([...(machine.plates ?? []), ...on])].map(Number).sort((a, b) => a - b);
+  if (state.readOnly || !plates.length || machine !== machineOf(getExercises(week, dayIdx)[exIdx])) return '';
+  const at = `${week},${dayIdx},${exIdx}`;
+  const keep = 'onmousedown="event.preventDefault()"'; // as with the options for a weight
+  if (platesOpen !== getLogKey(week, dayIdx, exIdx)) return `<button class="plate-open" ${keep} onclick="openPlates(${at})">${on.length ? 'Change extra plates' : 'Add extra plate (optional)'}</button>`;
+  return `<div class="plate-label">Extra plates (optional)</div><div class="plate-chips">${plates.map((kg) => `<button class="choice-btn ${on.includes(kg) ? 'active' : ''}" aria-pressed="${on.includes(kg)}" ${keep} onclick="togglePlate(${at},${kg})">+${kg}</button>`).join('')}</div>`;
+}
+
+function openPlates(week, dayIdx, exIdx) {
+  const before = platesOpen;
+  platesOpen = getLogKey(week, dayIdx, exIdx);
+  saveTypedWeight(week, dayIdx, exIdx);
+  const other = before && document.getElementById(`log-machine-${before}`);
+  if (other && before !== platesOpen) showLoggedMachine(...before.split('-').map(Number));
+}
+
+// The buttons leave the field focused, so what's typed may not be saved yet.
+function saveTypedWeight(week, dayIdx, exIdx) {
+  const input = document.getElementById(`log-machine-${getLogKey(week, dayIdx, exIdx)}`).previousElementSibling.querySelector('input');
+  if (input.value !== (state.logs[getLogKey(week, dayIdx, exIdx)]?.weightUsed ?? '')) input.value = saveLog(week, dayIdx, exIdx, 'weightUsed', input.value);
+  showLoggedMachine(week, dayIdx, exIdx);
+}
+
+function togglePlate(week, dayIdx, exIdx, kg) {
+  saveTypedWeight(week, dayIdx, exIdx);
+  const log = state.logs[getLogKey(week, dayIdx, exIdx)];
+  const on = platesOf(log);
+  log.plates = on.includes(kg) ? on.filter((p) => p !== kg) : [...on, kg].sort((a, b) => a - b);
+  saveLog(week, dayIdx, exIdx, 'weightUsed', log.weightUsed); // works out the real weight again
+  showLoggedMachine(week, dayIdx, exIdx);
+}
+
+function useLoggedWeight(week, dayIdx, exIdx, weight, plate = 0) {
+  const log = state.logs[getLogKey(week, dayIdx, exIdx)];
+  if (plate) state.logs[getLogKey(week, dayIdx, exIdx)] = { ...log, plates: [plate] };
+  const row = document.getElementById(`log-machine-${getLogKey(week, dayIdx, exIdx)}`).previousElementSibling;
+  row.querySelector('input').value = saveLog(week, dayIdx, exIdx, 'weightUsed', String(weight));
+  showLoggedMachine(week, dayIdx, exIdx);
+}
+
+// typed: what's in the field before it's saved.
+function showLoggedMachine(week, dayIdx, exIdx, typed) {
+  const key = getLogKey(week, dayIdx, exIdx);
+  const log = typed === undefined ? state.logs[key] || {} : weightOnMachine(getExercises(week, dayIdx)[exIdx], sanitizeNonNegativeDecimal(typed), platesOf(state.logs[key] || {}));
+  document.getElementById(`log-machine-${key}`).innerHTML = loggedMachineHtml(week, dayIdx, exIdx, log);
+}
+
+function loggedOnMachine(week, dayIdx, exIdx) {
+  saveLog(week, dayIdx, exIdx, 'weightUsed', state.logs[getLogKey(week, dayIdx, exIdx)].weightUsed);
+  showLoggedMachine(week, dayIdx, exIdx);
 }
 
 function clearExerciseLog(week, dayIdx, exIdx) {
@@ -2991,6 +3345,13 @@ function targetHtml(exercises, exIdx) {
   const part = percentOfTop(ex);
   const kg = ex.targetKg ?? suggestedWeight(exercises, exIdx);
   const share = part == null ? '' : `${Math.round(part * 1000) / 10}% of top set`;
+  const machine = machineOf(ex);
+  if (machine) {
+    const onMachine = kg == null ? null : machineWeightHtml(machine, kg);
+    const reason = share || (ex.targetKg == null && kg != null ? 'from e1RM' : '');
+    return `<div class="meta-item">${escapeHtml(machineName(machine))}</div>
+      ${kg == null && !share ? '' : `<div class="meta-item">${[kg == null ? '' : onMachine ?? `<strong>${escapeHtml(kg)}</strong> kg real`, reason].filter(Boolean).join(', ')}</div>`}`;
+  }
   if (kg == null) return share && `<div class="meta-item">${share}</div>`;
   return `<div class="meta-item"><strong>${escapeHtml(kg)}</strong> kg real${share ? `, ${share}` : ex.targetKg == null ? ', from e1RM' : ' target'}</div>`;
 }
@@ -3024,6 +3385,10 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
     <div class="form-group">
       <label>Target weight, real kg</label>
       <input type="text" inputmode="decimal" id="edit-target" placeholder="${suggested ?? '—'}" value="${escapeHtml(ex.targetKg ?? (percentOfTop(ex) == null && suggested == null ? noteRealTarget(ex.note) : null) ?? '')}" />
+    </div>
+    <div class="form-group ${ex.lift ? 'hidden' : ''}" id="edit-machine-group">
+      <label id="edit-machine-label">Machine (all weeks)</label>
+      <div id="edit-machine"></div>
     </div>
     <div class="form-group note-field" id="edit-note-group">
       <div class="note-field-head">
@@ -3072,6 +3437,8 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
 // Shared by openEditModal/openAddModal - wires the cross-field show/hide behavior once
 // the form HTML above is in the DOM.
 function wireExerciseFormFieldListeners() {
+  drawMachineField();
+  document.getElementById('edit-target').addEventListener('input', showMachineWeight);
   document.getElementById('edit-note').addEventListener('input', growNote);
   // The intensity decides the type and percentage under More, so they can't be left behind at their old value.
   document.getElementById('edit-intensity').addEventListener('change', (e) => {
@@ -3090,6 +3457,7 @@ function wireExerciseFormFieldListeners() {
   document.getElementById('edit-lift').addEventListener('change', (e) => {
     document.getElementById('edit-tracked-group').classList.toggle('hidden', !!e.target.value);
     document.getElementById('edit-e1rm-group').classList.toggle('hidden', !!e.target.value);
+    document.getElementById('edit-machine-group').classList.toggle('hidden', !!e.target.value);
     if (e.target.value) document.getElementById('edit-tracked-new-group').classList.add('hidden');
   });
 }
@@ -3128,7 +3496,7 @@ function openEditModal(week, dayIdx, exIdx) {
   const ex = exercises[exIdx];
   if (!ex) return;
 
-  state.editing = { week, dayIdx, exIdx, mode: 'edit' };
+  state.editing = { week, dayIdx, exIdx, mode: 'edit', machineId: state.machines[exerciseName(ex.name)] ?? null };
 
   document.getElementById('modal-title').textContent = ex.name;
   document.getElementById('modal-body').innerHTML = '<div id="edit-progression"></div>' + exerciseFormFieldsHtml(ex, suggestedWeight(exercises, exIdx)) + `
@@ -3142,6 +3510,7 @@ function openEditModal(week, dayIdx, exIdx) {
     const suggested = suggestedWeight(exercises, exIdx, parseFloat(e.target.value.replace(',', '.')) || null);
     target.placeholder = suggested ?? '—';
     if (suggested != null && ex.targetKg == null && Number(target.value) === noteRealTarget(ex.note)) target.value = '';
+    showMachineWeight();
   });
   if (ex.lift) document.getElementById('edit-tracked-group').classList.add('hidden');
 
@@ -3172,6 +3541,7 @@ async function showProgressionInForm(editing) {
       ${IS_NATIVE ? '' : '<button class="btn btn-secondary btn-block board-entry" onclick="openOnBoard()">Open on the board</button>'}`;
     const target = document.getElementById('edit-target');
     if (!target.value && found.group.targetKg != null) target.value = found.group.targetKg;
+    showMachineWeight();
     if (found.group.kind === 'backoff') document.getElementById('edit-top-group').classList.remove('hidden');
   } catch (e) {
     console.warn('Could not load the progression', e);
@@ -3413,6 +3783,7 @@ function saveModalExercise() {
   if (topPart > 0 || percentOfTop(old) != null) newEx.percentOfTop = topPart > 0 ? topPart / 100 : null;
 
   if (!lift) saveE1rm(name, decimal('edit-e1rm'), mode);
+  if (!lift && state.editing.machinePicked) chooseMachine(name, state.editing.machineId);
   if (trackedSel === '__new__') saveState();
   if (mode === 'edit' && saveWithProgression(newEx, old)) return;
 
@@ -3668,6 +4039,7 @@ async function loadUserProfileContext(uid) {
     state.viewHistory = [];
   }
   if (!IS_NATIVE) reopenBoardAfterReload(uid);
+  watchMachines(uid);
 }
 
 // Startup shows the cached profile list immediately; this picks up changes made on other devices.
@@ -3688,7 +4060,7 @@ async function loadSharedProfileContext() {
   state.readOnly = true;
   state.sharedView.problem = null;
   try {
-    const data = (code ? await window.Firebase.loadSharedProfile(code) : null);
+    const [data] = await Promise.all([code ? window.Firebase.loadSharedProfile(code) : null, loadMachineMath()]);
     if (!data) throw Object.assign(new Error('Shared profile not found'), { code: 'permission-denied' });
     state.view = 'home';
     applySharedProfileData(data);
@@ -3702,6 +4074,7 @@ async function loadSharedProfileContext() {
 function applySharedProfileData(data) {
   state.sharedView.profileName = data.name || 'Shared Profile';
   applyProfileData(data);
+  state.machineList = machineMath && Array.isArray(data.machineList) ? data.machineList.map(machineMath.cleanMachine) : null;
   render();
 }
 
@@ -3710,6 +4083,7 @@ function showSharedProfileProblem(e) {
   stopWatchingProfile();
   state.sharedView.problem = e?.code === 'permission-denied' ? 'not-shared' : 'connection';
   applyProfileData({}); // don't keep the profile around once access has ended
+  state.machineList = null;
   performCloseModal();
   render();
 }
@@ -3772,6 +4146,7 @@ async function init() {
       } else {
         stopWatchingUserDoc();
         stopWatchingProfile();
+        stopWatchingMachines();
         state.profileId = null;
         state.profiles = [];
         state.view = 'auth';
@@ -3816,7 +4191,8 @@ let nativePluginCache = null;
 function nativePlugins() {
   nativePluginCache ??= {
     Filesystem: window.Capacitor.registerPlugin('Filesystem'),
-    Share: window.Capacitor.registerPlugin('Share')
+    Share: window.Capacitor.registerPlugin('Share'),
+    PictureConverter: window.Capacitor.registerPlugin('PictureConverter')
   };
   return nativePluginCache;
 }

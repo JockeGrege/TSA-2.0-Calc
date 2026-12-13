@@ -66,19 +66,20 @@ let profileId = null;
 let show = '';             // the filter, one of FILTERS
 let loads = 0;             // numbers the loads, so a slow one can't replace a later choice
 
-// What was open when the page was left, for a reload: { profileId, view, show, editing }.
+// What was open when the page was left, for a reload or a visit to Machines: { profileId, view, show, selected, editing }.
 const SESSION_KEY = 'anvil-board';
 function remember() {
   if (!root || root.classList.contains('hidden')) return;
   const editedFrom = [...drafts].find(([, id]) => id === editing)?.[0];
-  try { sessionStorage.setItem(SESSION_KEY, JSON.stringify({ profileId, view, show, editing: editedFrom || editing })); } catch (e) { /* it then starts fresh */ }
+  try { sessionStorage.setItem(SESSION_KEY, JSON.stringify({ profileId, view, show, selected, editing: editedFrom || editing })); } catch (e) { /* it then starts fresh */ }
 }
 function remembered() {
   try { return JSON.parse(sessionStorage.getItem(SESSION_KEY)); } catch (e) { return null; }
 }
 
 // options: { profiles, profileId, program, resume, loadProfile(id), saveLayout(id, positions), saveLinks(id, links),
-//   saveWorkouts(id, data), weightFromE1rm(e1rm, set), estimate1RM(weight, reps, rpe), toast(text, ms, action), listSchemes(), saveScheme(scheme), deleteScheme(id), loadDetails(),
+//   saveWorkouts(id, data), weightFromE1rm(e1rm, set), estimate1RM(weight, reps, rpe), machines(), settingFor(machine, real), openPicture(machine),
+//   openMachines(), newMachine(choose(id)), toast(text, ms, action), listSchemes(), saveScheme(scheme), deleteScheme(id), loadDetails(),
 //   saveDetails(exerciseId, details), loadColors(),
 //   saveColors(colors), openPage('scheme'), onClose() }. exerciseId: the card to open on, or null. resume: as it was before the page was reloaded.
 export async function open(options) {
@@ -101,11 +102,13 @@ export async function open(options) {
   await load(startId);
   if (before?.view && profile) { view = before.view; applyView(); }
   if (page === 'scheme' && profile) showEditor();
+  else if (before) { if (graph?.positions[before.selected]) select(before.selected); }
   else if (options.exerciseId && graph?.positions[options.exerciseId]) { select(options.exerciseId); centreOn([options.exerciseId]); }
 }
 
 export function close() {
   if (!root) return;
+  remember();
   closeEditor();
   leaveNote();
   saveLayoutNow();
@@ -406,6 +409,37 @@ function saveE1rm(input) {
   refreshTargets();
 }
 
+const machineOf = (exerciseId) => {
+  const id = profile.machines?.[graph.exercises.find((e) => e.id === exerciseId).name];
+  return app.machines().find((m) => m.id === id) ?? null;
+};
+
+// id: 'new' to make one first.
+function saveMachine(exerciseId, id) {
+  const { name } = graph.exercises.find((e) => e.id === exerciseId);
+  const { [name]: _, ...others } = profile.machines || {};
+  if (id === 'new') {
+    const { saveWorkouts } = app;
+    const to = profileId;
+    app.newMachine((made) => saveWorkouts(to, { machines: { ...others, [name]: made } }));
+    return;
+  }
+  profile.machines = id ? { ...others, [name]: id } : others;
+  app.saveWorkouts(profileId, { machines: profile.machines });
+  const panel = root.querySelector('#board-panel');
+  const { scrollTop } = panel;
+  drawPanel();
+  panel.scrollTop = scrollTop;
+  panel.querySelector('[data-machine]').focus();
+}
+
+// What to set the exercise's machine to for a target: "Set 40 + 1.25".
+function onMachine(exerciseId, kg) {
+  const machine = exerciseId && Number(kg) > 0 && machineOf(exerciseId);
+  const found = machine && (machine.kind === 'measured' || machine.settings.length) && app.settingFor(machine, Number(kg));
+  return found ? `Set ${found.setting}${found.plate ? ` + ${found.plate}` : ''}` : '';
+}
+
 const placeOf = (exerciseId, key) => Object.entries(graph.workouts.places).find(([, p]) => p.exerciseId === exerciseId && p.key === key)?.[0];
 function lineAt(place) {
   const [week, dayIdx, exIdx] = place.split('-').map(Number);
@@ -446,6 +480,7 @@ function refreshTargets() {
     const { value, hint } = targets[el.dataset.target] ?? {};
     el.placeholder = hint || '–';
     if (el !== document.activeElement) el.value = value;
+    el.nextElementSibling.textContent = onMachine(selected, value || hint);
   });
 }
 
@@ -528,6 +563,7 @@ function freeName(name) {
 
 async function load(id) {
   saveLayoutNow();
+  if (profile) select(null); // the panel of what was open before
   const mine = ++loads;
   profileId = id;
   profile = null;
@@ -741,6 +777,7 @@ function build() {
       <label class="board-field"><span>Show</span><select id="board-show">${FILTERS.map(([id, name]) => `<option value="${id}">${name}</option>`).join('')}</select></label>
       <div class="board-tools">
         <button class="btn btn-primary" data-tool="progressions">Progressions</button>
+        <button class="btn btn-secondary" data-tool="machines" title="What the number on a machine is in real weight">Machines</button>
         <button class="btn btn-secondary" data-tool="workouts" title="Carry the progressions over to this profile's workouts">Update workouts</button>
         <button class="btn btn-secondary hidden" data-tool="undo-workouts" title="Put the workouts back as they were before the last update">Undo update</button>
         <button class="btn btn-secondary" data-tool="organize" title="Line the cards up in the nearest rows and columns">Organize</button>
@@ -772,6 +809,7 @@ function build() {
   on('.board-tools', 'click', (e) => {
     const { tool } = e.target.dataset;
     if (!tool || !graph) return;
+    if (tool === 'machines') app.openMachines();
     if (tool === 'progressions') openProgressions();
     if (tool === 'workouts' || tool === 'undo-workouts') reviewWorkouts();
     if (tool === 'organize') organizeAll();
@@ -794,6 +832,7 @@ function build() {
     const go = e.target.closest('[data-go]');
     if (go) { select(go.dataset.go); centreOn([go.dataset.go]); }
     if (e.target.closest('[data-close]')) select(null);
+    if (e.target.closest('[data-picture]')) app.openPicture(machineOf(selected));
     const calculate = e.target.closest('[data-calculate]');
     if (calculate) showCalculator(calculate.getAttribute('aria-expanded') === 'false');
     const use = e.target.closest('[data-use-e1rm]');
@@ -821,6 +860,7 @@ function build() {
     }
     if (e.target.matches('[data-target]')) saveTarget(e.target);
     if (e.target.matches('[data-e1rm]')) saveE1rm(e.target);
+    if (e.target.matches('[data-machine]')) saveMachine(selected, e.target.value);
     const { setting } = e.target.dataset;
     const edited = graph?.exercises.find((x) => x.id === e.target.dataset.exercise);
     if (!edited) return;
@@ -1191,11 +1231,24 @@ function exerciseDetails(e) {
       <button class="btn btn-secondary" data-calculate aria-expanded="false" aria-controls="board-calc">Calculate from a set</button>
       ${calculatorHtml()}
       <p class="board-panel-note">Gives the weeks below a weight, from their % of 1RM or from their RPE and lowest reps.</p>`}
+      ${usesMaxes(e.id) ? '' : machineField(e.id)}
       <h3>Weeks</h3>${weekTable(scheme, link)}` : ''}
     ${scheme ? '<p class="board-panel-note">Targets are real weights, for this exercise only. A grey one comes from the top set, the e1RM or the note on that workout card, in that order. Type a weight to set your own.</p>' : ''}
     <h3>Logging</h3>
     <label class="board-check"><input type="checkbox" data-exercise="${esc(e.id)}" data-setting="sides" ${e.sides === 'each' ? 'checked' : ''} /> Left and right arm separately</label>
     <p class="board-panel-note">The workouts don't have separate fields for this yet.</p>`;
+}
+
+function machineField(exerciseId) {
+  const machine = machineOf(exerciseId);
+  const all = [...app.machines()].sort((a, b) => a.name.localeCompare(b.name));
+  return `<h3><label for="board-machine">Machine</label></h3>
+    <div class="board-machine">
+      ${machine?.thumb ? `<button class="machine-thumb" data-picture aria-label="Show the picture"><img src="${esc(machine.thumb)}" alt="" /></button>` : ''}
+      <select id="board-machine" class="board-select" data-machine><option value="">No machine</option>
+        ${all.map((m) => `<option value="${esc(m.id)}" ${m === machine ? 'selected' : ''}>${esc(m.name || 'Unnamed machine')}</option>`).join('')}
+        <option value="new">New machine…</option></select></div>
+    ${machine ? '<p class="board-panel-note">Below each target in the weeks is what to set on it.</p>' : ''}`;
 }
 
 // The e1RM from one heavy set, the same way as in the app's RPE calculator.
@@ -1255,7 +1308,7 @@ function weekTable(scheme, link = null) {
     const { value, hint, place, fromMaxes } = targets?.[key] ?? { value: g.targetKg ?? '' };
     // A percentage of a 1RM in Setup decides the weight by itself. Without a place it isn't in the workouts yet.
     if (!place || (fromMaxes && value === '')) return `<td class="board-kg">${value === '' ? '' : `${value} kg`}</td>`;
-    return `<td class="board-kg"><input data-target="${key}" data-exercise="${esc(link.exerciseId)}" inputmode="decimal" value="${value}" placeholder="${esc(hint || '–')}" aria-label="Week ${week}, target in real kg" autocomplete="off" /></td>`;
+    return `<td class="board-kg"><input data-target="${key}" data-exercise="${esc(link.exerciseId)}" inputmode="decimal" value="${value}" placeholder="${esc(hint || '–')}" aria-label="Week ${week}, target in real kg" autocomplete="off" /><small>${onMachine(link.exerciseId, value || hint)}</small></td>`;
   };
   const rows = blockWeeks(scheme).map((w) => {
     if (w.repeats && !link) return `<tbody class="is-again"><tr><th>${w.week}</th><td>Same as week ${w.repeats}</td>${withKg ? '<td></td>' : ''}</tr></tbody>`;

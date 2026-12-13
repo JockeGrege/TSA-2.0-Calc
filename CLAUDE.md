@@ -2,7 +2,7 @@
 
 Mobile-first tracker for the TSA Intermediate 2.0 program. See `README.md` for features and setup.
 
-**Status:** last release 1.5.1 (2026-12-13, tag `v1.5.1`). Phase 4, release 1.6.0 (progression library and board on the web; progressions, targets and e1RM in the exercise form, also in the app), is built and checked by the person, and being released from `phase4/board`. The full feature is split over phases 4-8; spec in `docs/phase4-spec.md`.
+**Status:** last release 1.6.0 (2026-12-13, tag `v1.6.0`): progression library and board on the web; progressions, targets and e1RM in the exercise form, also in the app. Next: phase 5, release 1.7.0 (machines and the weight calculator), agreed, branch `phase5/machines`, plan in `docs/phase5-plan.md`; all five steps built, not released. The full feature is split over phases 4-8; spec in `docs/phase4-spec.md`, split and notes for later phases in `docs/phase4-plan.md`.
 
 **Way of working:** the phased-delivery skill; plans in `docs/phaseN-plan.md`, releases in `docs/release.md`. One phase = one branch (`phaseN/<name>`) = one version.
 
@@ -10,7 +10,7 @@ Mobile-first tracker for the TSA Intermediate 2.0 program. See `README.md` for f
 - Vanilla JS, no framework, no bundler. GitHub Pages serves the repo root from `main`, so **merging to `main` is a production deploy**.
 - `scripts/build-www.mjs` builds `www/` for the Android app (Capacitor, `com.anvilstrength.app`).
 - Checks: `npm test` (app), `npm run test:rules` (Firestore rules), `npm run dev` (test copy with emulators on port 8090).
-- `app.js`: global `state`, `render()` builds HTML strings. `firebase-init.js`: all Firebase access, exposed as `window.Firebase`. `library.js`: exercises, progression schemes and links worked out from a program (pure functions). `workouts.js`: carries progressions over to a profile's workouts and back (pure functions), used by the board and the exercise form. `board.js` + `scheme-editor.js` + `board.css`: the board and its progression editor, loaded when opened.
+- `app.js`: global `state`, `render()` builds HTML strings. `firebase-init.js`: all Firebase access, exposed as `window.Firebase`. `library.js`: exercises, progression schemes and links worked out from a program (pure functions). `workouts.js`: carries progressions over to a profile's workouts and back (pure functions), used by the board and the exercise form. `machines.js`: what a machine's number is in real weight (pure functions). `machine-editor.js`: the Machines pages, loaded when opened, also in the app. `board.js` + `scheme-editor.js` + `board.css`: the board and its progression editor, loaded when opened.
 
 ## Hard rules
 - The repo is public and `docs/` is gitignored on purpose. Never commit anything from `docs/`, and don't describe unreleased security problems in commits, branches, PRs or this file.
