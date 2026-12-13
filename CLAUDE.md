@@ -2,7 +2,7 @@
 
 Mobile-first tracker for the TSA Intermediate 2.0 program. See `README.md` for features and setup.
 
-**Status:** last release 1.5.0 (2026-12-13, tag `v1.5.0`: share a profile with a private link, no account needed). Next: phase 3, release 1.5.1 (three small fixes), branch `phase3/small-fixes`, checked by the person, being released. Then phase 4: the large new feature.
+**Status:** last release 1.5.1 (2026-12-13, tag `v1.5.1`: duplicating copies only the program, new accounts start empty). Next: phase 4, the large new feature, collecting in `docs/phase4-plan.md`; nothing planned yet.
 
 **Way of working:** the phased-delivery skill; plans in `docs/phaseN-plan.md`, releases in `docs/release.md`. One phase = one branch (`phaseN/<name>`) = one version.
 
