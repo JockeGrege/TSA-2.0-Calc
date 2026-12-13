@@ -55,19 +55,24 @@ Most modern browsers allow opening `index.html` directly, but `fetch` for the JS
 ### Android app (Capacitor)
 A native Android app (`com.anvilstrength.app`) built from the same web files, so every change ships to both. It starts faster and fully offline: the app's files and the Firebase SDK are bundled inside it, with no service worker or CDN involved.
 
-Requirements: Node.js, Android Studio (Android SDK + `adb`), Homebrew `openjdk@21` (Capacitor 8's Gradle doesn't run on Android Studio's bundled JDK 25), and `android/app/google-services.json` from the Firebase console (Project settings → Your apps → Anvil Android; gitignored).
+Requirements: Node.js, Android Studio (Android SDK + `adb`), JDK 21 (Capacitor 8's Gradle doesn't run on Android Studio's bundled JDK 25; Arch/CachyOS: `sudo pacman -S jdk21-openjdk`, macOS: `brew install openjdk@21`), and `android/app/google-services.json` from the Firebase console (Project settings → Your apps → Anvil Android; gitignored).
 
 ```bash
 npm install          # first time only
 npm run android      # build a signed release and install it on the USB-connected phone
+npm run android:build # only build the signed release APK
 npm run android:open # or open the project in Android Studio
 ```
 
+- `scripts/android.sh` finds JDK 21 and the Android SDK on Linux and macOS, then runs Gradle.
 - `scripts/build-www.mjs` copies the web app into `www/` (what Capacitor packages), bundles the Firebase SDK locally and adds `capacitor.js`. GitHub Pages keeps serving the repo root unchanged.
 - The Android version comes from `APP_VERSION` in `app.js` (versionCode `1.2.3` → `10203`).
 - Release signing reads `~/Keys/anvil/keystore.properties` (outside the repo; the keystore is backed up separately). Without it the release build is unsigned.
 - App-only behaviour lives behind `IS_NATIVE` in `app.js`: native Google sign-in (Google blocks its web sign-in inside app web views), export via the Android share sheet, the hardware back button, and share links pointing at the public site.
 - For Google sign-in, the signing key's SHA-1 must be registered on the Firebase Android app, and the web API key must allow `https://localhost/*` (the app's page address).
+
+### Tests
+`npm test` runs the real `app.js` against a fake page and an in-memory Firebase (`tests/harness.mjs`). It needs Node.js only, no `npm install`.
 
 ## Data
 - Your maxes, logs, plate settings, custom exercises, and tracked-lift registry sync to your account via Firebase (Auth + Firestore), with a local cache so the app keeps working offline.
