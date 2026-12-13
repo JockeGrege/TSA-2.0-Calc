@@ -1914,8 +1914,9 @@ function goPlates() {
 // The board (exercises and their progression schemes) is website only and loaded when it's first opened.
 let board = null;
 let boardOpen = false;
+let boardExercise = null; // the exercise it opens on, if any
 
-async function goBoard() {
+async function goBoard(exerciseId = null) {
   try {
     board ??= await import('./board.js');
   } catch (e) {
@@ -1923,6 +1924,7 @@ async function goBoard() {
     showToast('Could not open the board. Check your connection.');
     return;
   }
+  boardExercise = exerciseId;
   navigateTo('board');
 }
 
@@ -1969,6 +1971,7 @@ function updateBoard() {
       profileId: state.profileId,
       program: PROGRAM,
       resume,
+      exerciseId: boardExercise,
       loadProfile: (id) => window.Firebase.loadProfileData(uid, id),
       saveLayout: (id, boardLayout) => window.Firebase.saveProfileData(uid, id, { boardLayout }, { waitForServer: false }),
       saveLinks: (id, links) => window.Firebase.saveProfileData(uid, id, { links }, { waitForServer: false }),
@@ -2993,12 +2996,15 @@ function targetHtml(exercises, exIdx) {
 // Shared by openEditModal/openAddModal - `ex` supplies field values (an existing
 // exercise for Edit, a plain object of defaults for Add).
 function exerciseFormFieldsHtml(ex, suggested = null) {
-  const e1rm = e1rmOf(ex);
-  return `
+  const isNew = ex.name == null;
+  const nameField = `
     <div class="form-group">
       <label>Name</label>
       <input type="text" id="edit-name" placeholder="e.g. Face Pulls" value="${escapeHtml(ex.name || '')}" />
-    </div>
+    </div>`;
+  const e1rm = e1rmOf(ex);
+  return `
+    ${isNew ? nameField : ''}
     <div class="form-row">
       <div class="form-group">
         <label>Sets</label>
@@ -3013,52 +3019,62 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
       <label>Intensity (e.g. 75%, RPE 7, or leave blank)</label>
       <input type="text" id="edit-intensity" placeholder="RPE 7" value="${escapeHtml(ex.intensity || '')}" />
     </div>
-    <div class="form-group ${ex.lift ? 'hidden' : ''}" id="edit-e1rm-group">
-      <label>e1RM, real kg (this exercise, all weeks)</label>
-      <input type="text" inputmode="decimal" id="edit-e1rm" placeholder="—" value="${escapeHtml(e1rm ?? '')}" />
-    </div>
-    <div class="form-row">
-      <div class="form-group">
-        <label>Target weight, real kg</label>
-        <input type="text" inputmode="decimal" id="edit-target" placeholder="${suggested ?? '—'}" value="${escapeHtml(ex.targetKg ?? (percentOfTop(ex) == null && suggested == null ? noteRealTarget(ex.note) : null) ?? '')}" />
-      </div>
-      <div class="form-group ${percentOfTop(ex) != null || /back-?off/i.test(ex.name || '') ? '' : 'hidden'}" id="edit-top-group">
-        <label>% of top set</label>
-        <input type="text" inputmode="decimal" id="edit-top" placeholder="85" value="${escapeHtml(percentOfTop(ex) == null ? '' : Math.round(percentOfTop(ex) * 1000) / 10)}" />
-      </div>
+    <div class="form-group">
+      <label>Target weight, real kg</label>
+      <input type="text" inputmode="decimal" id="edit-target" placeholder="${suggested ?? '—'}" value="${escapeHtml(ex.targetKg ?? (percentOfTop(ex) == null && suggested == null ? noteRealTarget(ex.note) : null) ?? '')}" />
     </div>
     <div class="form-group">
       <label>Note (equipment, etc.)</label>
       <input type="text" id="edit-note" placeholder="e.g. trap bar, close grip" value="${escapeHtml(ex.note || '')}" />
     </div>
-    <div class="form-group ${state.trackSbd === false ? 'hidden' : ''}">
-      <label>Lift for load calc (optional)</label>
-      <select id="edit-lift">
-        <option value="" ${!ex.lift ? 'selected' : ''}>None (accessory)</option>
-        <option value="squat" ${ex.lift === 'squat' ? 'selected' : ''}>Squat</option>
-        <option value="bench" ${ex.lift === 'bench' ? 'selected' : ''}>Bench</option>
-        <option value="deadlift" ${ex.lift === 'deadlift' ? 'selected' : ''}>Deadlift</option>
-      </select>
-    </div>
-    ${trackedLiftFormGroupHtml(ex.trackedId || null)}
-    <div class="form-group">
-      <label>Type</label>
-      <select id="edit-type">
-        <option value="percentage" ${ex.type === 'percentage' ? 'selected' : ''}>Percentage of 1RM</option>
-        <option value="rpe" ${ex.type === 'rpe' || !ex.type ? 'selected' : ''}>RPE (choose weight by feel)</option>
-        <option value="other" ${ex.type === 'other' ? 'selected' : ''}>Other</option>
-      </select>
-    </div>
-    <div class="form-group ${ex.type === 'percentage' ? '' : 'hidden'}" id="edit-percent-group">
-      <label>Percent (0–1, e.g. 0.75 for 75%)</label>
-      <input type="text" inputmode="decimal" id="edit-percent" value="${escapeHtml(ex.percent ?? '')}" />
-    </div>
+    <details class="form-more">
+      <summary>More</summary>
+      ${isNew ? '' : nameField}
+      <div class="form-group ${ex.lift ? 'hidden' : ''}" id="edit-e1rm-group">
+        <label>e1RM, real kg (this exercise, all weeks)</label>
+        <input type="text" inputmode="decimal" id="edit-e1rm" placeholder="—" value="${escapeHtml(e1rm ?? '')}" />
+      </div>
+      <div class="form-group ${percentOfTop(ex) != null || /back-?off/i.test(ex.name || '') ? '' : 'hidden'}" id="edit-top-group">
+        <label>% of top set</label>
+        <input type="text" inputmode="decimal" id="edit-top" placeholder="85" value="${escapeHtml(percentOfTop(ex) == null ? '' : Math.round(percentOfTop(ex) * 1000) / 10)}" />
+      </div>
+      <div class="form-group ${state.trackSbd === false ? 'hidden' : ''}">
+        <label>Lift for load calc (optional)</label>
+        <select id="edit-lift">
+          <option value="" ${!ex.lift ? 'selected' : ''}>None (accessory)</option>
+          <option value="squat" ${ex.lift === 'squat' ? 'selected' : ''}>Squat</option>
+          <option value="bench" ${ex.lift === 'bench' ? 'selected' : ''}>Bench</option>
+          <option value="deadlift" ${ex.lift === 'deadlift' ? 'selected' : ''}>Deadlift</option>
+        </select>
+      </div>
+      ${trackedLiftFormGroupHtml(ex.trackedId || null)}
+      <div class="form-group">
+        <label>Type</label>
+        <select id="edit-type">
+          <option value="percentage" ${ex.type === 'percentage' ? 'selected' : ''}>Percentage of 1RM</option>
+          <option value="rpe" ${ex.type === 'rpe' || !ex.type ? 'selected' : ''}>RPE (choose weight by feel)</option>
+          <option value="other" ${ex.type === 'other' ? 'selected' : ''}>Other</option>
+        </select>
+      </div>
+      <div class="form-group ${ex.type === 'percentage' ? '' : 'hidden'}" id="edit-percent-group">
+        <label>Percent (0–1, e.g. 0.75 for 75%)</label>
+        <input type="text" inputmode="decimal" id="edit-percent" value="${escapeHtml(ex.percent ?? '')}" />
+      </div>
+    </details>
   `;
 }
 
 // Shared by openEditModal/openAddModal - wires the cross-field show/hide behavior once
 // the form HTML above is in the DOM.
 function wireExerciseFormFieldListeners() {
+  // The intensity decides the type and percentage under More, so they can't be left behind at their old value.
+  document.getElementById('edit-intensity').addEventListener('change', (e) => {
+    const percent = e.target.value.match(/(\d+(?:[.,]\d+)?)\s*%/);
+    if (!percent && !/RPE\s*\d/i.test(e.target.value)) return;
+    document.getElementById('edit-type').value = percent ? 'percentage' : 'rpe';
+    document.getElementById('edit-percent').value = percent ? Number(percent[1].replace(',', '.')) / 100 : '';
+    document.getElementById('edit-percent-group').classList.toggle('hidden', !percent);
+  });
   document.getElementById('edit-type').addEventListener('change', (e) => {
     document.getElementById('edit-percent-group').classList.toggle('hidden', e.target.value !== 'percentage');
   });
@@ -3079,7 +3095,7 @@ function openEditModal(week, dayIdx, exIdx) {
 
   state.editing = { week, dayIdx, exIdx, mode: 'edit' };
 
-  document.getElementById('modal-title').textContent = 'Edit Exercise';
+  document.getElementById('modal-title').textContent = ex.name;
   document.getElementById('modal-body').innerHTML = '<div id="edit-progression"></div>' + exerciseFormFieldsHtml(ex, suggestedWeight(exercises, exIdx)) + `
     <button class="btn btn-danger btn-block mt-4" onclick="deleteExercise()">Delete Exercise</button>
   `;
@@ -3116,13 +3132,20 @@ async function showProgressionInForm(editing) {
       <div class="form-group">
         <label>Progression${found.locked ? ' (locked)' : ''}</label>
         <select id="edit-scheme">${groups.map(([title, category]) => `<optgroup label="${title}">${found.resolved.schemes.filter((s) => s.category === category && (!s.archived || s.id === found.scheme.id)).map(option).join('')}</optgroup>`).join('')}</select>
-      </div>`;
+      </div>
+      ${IS_NATIVE ? '' : '<button class="btn btn-secondary btn-block board-entry" onclick="openOnBoard()">Open on the board</button>'}`;
     const target = document.getElementById('edit-target');
     if (!target.value && found.group.targetKg != null) target.value = found.group.targetKg;
     if (found.group.kind === 'backoff') document.getElementById('edit-top-group').classList.remove('hidden');
   } catch (e) {
     console.warn('Could not load the progression', e);
   }
+}
+
+function openOnBoard() {
+  const { id } = state.editing.progression.exercise;
+  closeModal();
+  goBoard(id);
 }
 
 // Saving the form of an exercise with a progression. Returns false if there's nothing to ask: then only the line changes.
@@ -3306,6 +3329,7 @@ function saveModalExercise() {
 
   const name = document.getElementById('edit-name').value.trim();
   if (!name) {
+    document.querySelector('.form-more').open = true;
     showToast('Name is required');
     return;
   }
@@ -3333,6 +3357,7 @@ function saveModalExercise() {
   if (trackedSel === '__new__') {
     const newLabel = document.getElementById('edit-tracked-new-name').value.trim();
     if (!newLabel) {
+      document.querySelector('.form-more').open = true;
       showToast('Enter a name for the new tracked lift');
       return;
     }

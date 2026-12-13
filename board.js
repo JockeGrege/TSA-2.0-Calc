@@ -80,7 +80,7 @@ function remembered() {
 // options: { profiles, profileId, program, resume, loadProfile(id), saveLayout(id, positions), saveLinks(id, links),
 //   saveWorkouts(id, data), weightFromE1rm(e1rm, set), estimate1RM(weight, reps, rpe), toast(text, ms, action), listSchemes(), saveScheme(scheme), deleteScheme(id), loadDetails(),
 //   saveDetails(exerciseId, details), loadColors(),
-//   saveColors(colors), openPage('scheme'), onClose() }. resume: as it was before the page was reloaded.
+//   saveColors(colors), openPage('scheme'), onClose() }. exerciseId: the card to open on, or null. resume: as it was before the page was reloaded.
 export async function open(options) {
   app = options;
   if (!root) build();
@@ -101,6 +101,7 @@ export async function open(options) {
   await load(startId);
   if (before?.view && profile) { view = before.view; applyView(); }
   if (page === 'scheme' && profile) showEditor();
+  else if (options.exerciseId && graph?.positions[options.exerciseId]) { select(options.exerciseId); centreOn([options.exerciseId]); }
 }
 
 export function close() {

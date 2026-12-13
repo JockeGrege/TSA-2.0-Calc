@@ -1517,3 +1517,8 @@ input.rpe-red {
 .workout-changes li { display: flex; gap: 14px; padding: 5px 0; border-top: 1px solid var(--border); font-size: 0.88rem; }
 .workout-changes li span:first-child { flex: none; width: 104px; color: var(--text-muted); }
 .workout-changes s { color: var(--text-muted); }
+
+/* Edit Exercise: what's rarely changed */
+#edit-progression .board-entry { margin-bottom: 16px; }
+.form-more { border-top: 1px solid var(--border); }
+.form-more summary { padding: 14px 0; color: var(--text-muted); font-weight: 600; cursor: pointer; }
