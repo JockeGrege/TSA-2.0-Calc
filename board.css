@@ -123,6 +123,7 @@ body.board-open { overflow: hidden; }
 .board-tools { display: flex; gap: 8px; }
 .board .btn { min-height: 38px; padding: 0 14px; font-size: 0.88rem; white-space: nowrap; }
 .board .btn:disabled { opacity: 0.45; cursor: default; }
+.board .btn-primary:disabled { background: var(--bg-elevated); color: var(--text); }
 .board-legend { position: absolute; bottom: 16px; left: 16px; display: flex; gap: 16px; padding: 8px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-card); color: var(--text-muted); font: inherit; font-size: 0.82rem; cursor: pointer; }
 .board-legend:hover { border-color: var(--accent); }
 .board-legend span { display: flex; align-items: center; gap: 7px; }

@@ -4,7 +4,7 @@ import {
   blockWeeks, copyScheme, describeGroup, escapeHtml as esc, METHODS, newScheme, originalLibrary, resolveProfile, ruleText, testGroup
 } from './library.js';
 import { adoptScheme, changesHtml, connectExercises, planWorkouts, undoWorkouts } from './workouts.js';
-import { closeEditor, openEditor, selectName } from './scheme-editor.js';
+import { closeEditor, openEditor, selectName, showWaiting } from './scheme-editor.js';
 
 const CARD_W = 250;
 const CARD_H = { exercise: 64, scheme: 104 };
@@ -174,7 +174,7 @@ function showEditor() {
     },
     onCopy: copyAndEdit,
     onWorkouts: () => reviewWorkouts(editing),
-    waiting: () => graph.workouts.changes.filter((c) => graph.links.some((l) => l.exerciseId === c.exerciseId && l.schemeId === editing)).length,
+    waiting: () => waitingWorkouts((c) => graph.links.some((l) => l.exerciseId === c.exerciseId && l.schemeId === editing)),
     onDelete: (gone) => {
       ownSchemes = ownSchemes.filter((s) => s.id !== gone.id);
       app.deleteScheme(gone.id);
@@ -216,6 +216,16 @@ function connect(exerciseIds, schemeId) {
 }
 
 // ========== UPDATING THE WORKOUTS ==========
+// What the Update workouts button says, and whether there's anything to update. Logged sets count for the second: they
+// can be changed too, if asked.
+function waitingWorkouts(filter = () => true) {
+  const changes = graph.workouts.changes.filter(filter).length;
+  return {
+    label: changes ? `Update workouts (${changes})` : 'Update workouts',
+    any: changes > 0 || graph.workouts.kept.some((c) => c.after && filter(c))
+  };
+}
+
 const differs = (exerciseId) => [...graph.workouts.changes, ...graph.workouts.kept].some((c) => c.exerciseId === exerciseId);
 
 // Shows what would change in the workouts, and changes them after a yes. openScheme: only the exercises that follow it.
@@ -370,8 +380,12 @@ function refresh() {
 function rebuild() {
   graph = buildGraph(profile, app.program, { everything: showAll, ownSchemes, saved: profile.boardLayout });
   graph.workouts = planWorkouts(profile, app.program, graph);
-  const { length } = graph.workouts.changes;
-  root.querySelector('[data-tool="workouts"]').textContent = length ? `Update workouts (${length})` : 'Update workouts';
+  const { label, any } = waitingWorkouts();
+  const button = root.querySelector('[data-tool="workouts"]');
+  button.textContent = label;
+  button.disabled = !any;
+  root.querySelector('[data-tool="undo-workouts"]').classList.toggle('hidden', !profile.workoutsUndo);
+  if (page === 'scheme') showWaiting();
 }
 
 // Every exercise and scheme the profile uses, and the person's own schemes. With everything on, also the originals it
@@ -520,6 +534,7 @@ function build() {
       <div class="board-tools">
         <button class="btn btn-primary" data-tool="progressions">Progressions</button>
         <button class="btn btn-secondary" data-tool="workouts" title="Carry the progressions over to this profile's workouts">Update workouts</button>
+        <button class="btn btn-secondary hidden" data-tool="undo-workouts" title="Put the workouts back as they were before the last update">Undo update</button>
         <button class="btn btn-secondary" data-tool="organize" title="Line the cards up in the nearest rows and columns">Organize</button>
         <button class="btn btn-secondary" data-tool="reset" title="Put every card back in its automatic place">Reset layout</button>
       </div>
@@ -549,7 +564,7 @@ function build() {
     const { tool } = e.target.dataset;
     if (!tool || !graph) return;
     if (tool === 'progressions') openProgressions();
-    if (tool === 'workouts') reviewWorkouts();
+    if (tool === 'workouts' || tool === 'undo-workouts') reviewWorkouts();
     if (tool === 'organize') organizeAll();
     if (tool === 'reset' && confirm('Put every card back in its automatic place?')) {
       profile.boardLayout = null;

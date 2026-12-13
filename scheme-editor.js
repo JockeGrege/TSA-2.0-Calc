@@ -28,7 +28,7 @@ let undo = [];
 let timer = null;
 
 // options: { readOnly, canDelete }. actions: { groups(), colorOf(scheme), onSelect(id), onNew(), onChange(scheme),
-//   onCopy(scheme), onWorkouts(), waiting() (lines that differ in the workouts), onDelete(scheme), onBack() }; groups() gives [{ title, schemes: [{ id, name, locked, color, users }] }].
+//   onCopy(scheme), onWorkouts(), waiting() (see waitingWorkouts() in board.js), onDelete(scheme), onBack() }; groups() gives [{ title, schemes: [{ id, name, locked, color, users }] }].
 export function openEditor(original, options, actions) {
   handlers = actions;
   if (scheme?.id === original.id) return; // the app drew itself again: keep what's being typed
@@ -68,7 +68,7 @@ function save() {
   handlers.onChange(structuredClone(scheme));
   canDelete = true;
   drawList();
-  page.querySelector('[data-do="workouts"]').textContent = workoutsLabel();
+  showWaiting();
   const button = page.querySelector('[data-do="delete"]');
   if (button) button.disabled = scheme.locked;
 }
@@ -80,6 +80,7 @@ function change(edit) {
   edit();
   clearTimeout(timer);
   timer = setTimeout(save, SAVE_DELAY_MS);
+  showWaiting();
 }
 
 function build() {
@@ -94,7 +95,15 @@ function build() {
 }
 
 // ========== DRAWING ==========
-const workoutsLabel = () => { const n = handlers.waiting(); return n ? `Update workouts (${n})` : 'Update workouts'; };
+// Called by the board too, after the workouts changed. Right after an edit the button is on: what it comes to is only known
+// once that's saved.
+export function showWaiting() {
+  if (!scheme) return;
+  const { label, any } = handlers.waiting();
+  const button = page.querySelector('[data-do="workouts"]');
+  button.textContent = label;
+  button.disabled = !any && !timer;
+}
 function draw() {
   const locked = readOnly || scheme.locked;
   const scrolled = page.querySelector('.scheme-body')?.scrollTop ?? 0;
@@ -104,8 +113,8 @@ function draw() {
       <button class="btn-icon" data-do="back" aria-label="Back to the board" title="Back to the board"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button>
       <input class="scheme-name" data-set="name" aria-label="Name" title="Name" placeholder="Name" value="${esc(scheme.name)}" maxlength="80" ${locked ? 'disabled' : ''} />
       <div class="board-tools">
-        ${readOnly ? `<button class="btn btn-secondary" data-do="workouts">${workoutsLabel()}</button><button class="btn btn-primary" data-do="copy">Copy and edit</button>` : `
-        <button class="btn btn-primary" data-do="workouts">${workoutsLabel()}</button>
+        ${readOnly ? `<button class="btn btn-secondary" data-do="workouts">Update workouts</button><button class="btn btn-primary" data-do="copy">Copy and edit</button>` : `
+        <button class="btn btn-primary" data-do="workouts">Update workouts</button>
         <button class="btn btn-secondary" data-do="undo" ${undo.length && !locked ? '' : 'disabled'}>Undo</button>
         <button class="btn btn-secondary" data-do="copy">Copy</button>
         <button class="btn btn-secondary" data-do="lock" aria-pressed="${locked}">${locked ? 'Unlock' : 'Lock'}</button>
@@ -129,6 +138,7 @@ function draw() {
     </div>`;
   drawOverview();
   drawList();
+  showWaiting();
   page.querySelector('.scheme-body').scrollTop = scrolled;
   page.querySelector('.scheme-list').scrollTop = listScrolled;
 }
