@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { buildGraph } from '../board.js';
 import { analyzeProfile, choiceFor, copyScheme, newScheme } from '../library.js';
-import { changeProgression, connectExercises, describeLine, keepOwn, planWorkouts, progressionOf, resolveProfile, undoWorkouts } from '../workouts.js';
+import { changeProgression, connectExercises, describeLine, keepOwn, planWorkouts, progressionOf, renameExercise, resolveProfile, undoWorkouts } from '../workouts.js';
 
 const PROGRAM = JSON.parse(readFileSync(new URL('../program_data.json', import.meta.url), 'utf8'));
 const line = (name, sets, reps, rpe, note = '') => ({ name, sets: String(sets), reps, intensity: `RPE ${rpe}`, type: 'rpe', rpe, percent: null, lift: null, trackedId: null, note });
@@ -211,4 +211,21 @@ test('a worked-out progression is kept when its last exercise is connected to an
   same(links, { [ID]: { schemeId: 'tsa-scheme-deadlift' } });
   same(schemes.map((s) => s.id), ['mine']);
   same(connectExercises({ ...block(), links }, PROGRAM, schemes, [ID], null).links[ID].schemeId, 'mine');
+});
+
+test('a renamed exercise keeps its progression, place, logs and the other exercises theirs', () => {
+  const profile = { ...block(), boardLayout: { [ID]: { x: 1, y: 2 } } };
+  const { data, schemes, id } = renameExercise(profile, PROGRAM, [], ID, ' Thick bar curl ', () => 'mine');
+  same(names(data.customExercises['1-0']), ['Bench', 'Thick bar curl - top set', 'Thick bar curl - back-off', 'AW Rising']);
+  same([id, data.boardLayout, data.logs], ['ex-thick-bar-curl', { 'ex-thick-bar-curl': { x: 1, y: 2 } }, undefined]);
+  const after = { ...profile, ...data };
+  assert.equal(resolveProfile(after, PROGRAM, schemes).links.find((l) => l.exerciseId === id).schemeId, 'mine');
+  same(planWorkouts(after, PROGRAM, resolveProfile(after, PROGRAM, schemes)).changes, []);
+  const back = renameExercise(after, PROGRAM, schemes, id, CURL);
+  same([back.id, back.schemes, back.data.customExercises, back.data.boardLayout], [ID, [], profile.customExercises, profile.boardLayout]);
+});
+
+test('an exercise cannot get an empty name or that of another one', () => {
+  for (const name of ['  ', 'aw rising', 'Competition Squat', 'Squat']) assert.ok(renameExercise(block(), PROGRAM, [], ID, name).error, name);
+  same(renameExercise(block(), PROGRAM, [], ID, CURL).id, ID); // the same name: nothing changes
 });

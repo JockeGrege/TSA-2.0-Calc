@@ -69,8 +69,18 @@ function save() {
   canDelete = true;
   drawList();
   showWaiting();
+  showArchive();
   const button = page.querySelector('[data-do="delete"]');
   if (button) button.disabled = scheme.locked;
+}
+
+// A progression an exercise here follows can't go to the archive.
+function showArchive() {
+  const button = page.querySelector('[data-do="archive"]');
+  if (!button || scheme.archived) return;
+  const { users = 0 } = handlers.groups().flatMap((g) => g.schemes).find((s) => s.id === scheme.id) ?? {};
+  button.disabled = users > 0 || !canDelete;
+  button.title = users ? 'Exercises in this profile follow it. Connect them to another progression first.' : 'Put it away without deleting it';
 }
 
 // Makes a change, keeping the state before it for Undo.
@@ -105,7 +115,7 @@ export function showWaiting() {
   button.disabled = !any && !timer;
 }
 function draw() {
-  const locked = readOnly || scheme.locked;
+  const locked = readOnly || scheme.locked || scheme.archived;
   const scrolled = page.querySelector('.scheme-body')?.scrollTop ?? 0;
   const listScrolled = page.querySelector('.scheme-list')?.scrollTop ?? 0;
   page.innerHTML = `
@@ -117,14 +127,17 @@ function draw() {
         <button class="btn btn-primary" data-do="workouts">Update workouts</button>
         <button class="btn btn-secondary" data-do="undo" ${undo.length && !locked ? '' : 'disabled'}>Undo</button>
         <button class="btn btn-secondary" data-do="copy">Copy</button>
-        <button class="btn btn-secondary" data-do="lock" aria-pressed="${locked}">${locked ? 'Unlock' : 'Lock'}</button>
-        <button class="btn btn-danger" data-do="delete" ${locked || !canDelete ? 'disabled' : ''}>Delete</button>`}
+        ${scheme.archived ? '<button class="btn btn-primary" data-do="archive">Bring back</button>' : `
+        <button class="btn btn-secondary" data-do="lock" aria-pressed="${!!scheme.locked}">${scheme.locked ? 'Unlock' : 'Lock'}</button>
+        <button class="btn btn-secondary" data-do="archive">Archive</button>`}
+        <button class="btn btn-danger" data-do="delete" ${scheme.locked || !canDelete ? 'disabled' : ''}>Delete</button>`}
       </div>
     </header>
     <div class="scheme-main">
     <nav class="scheme-list" aria-label="Progressions"></nav>
     <div class="scheme-body">
       ${readOnly ? '<p class="scheme-locked">Part of the original TSA program, so it can\'t be changed. Copy it to make your own version.</p>'
+    : scheme.archived ? '<p class="scheme-locked">In the archive: not on the board, and not to choose for an exercise. Bring it back to edit or use it.</p>'
     : locked ? '<p class="scheme-locked">This progression is locked, so it can\'t be changed by accident. Unlock it to edit.</p>' : ''}
       <div id="scheme-overview"></div>
       <div class="scheme-columns">
@@ -139,6 +152,7 @@ function draw() {
   drawOverview();
   drawList();
   showWaiting();
+  showArchive();
   page.querySelector('.scheme-body').scrollTop = scrolled;
   page.querySelector('.scheme-list').scrollTop = listScrolled;
 }
@@ -158,7 +172,7 @@ function drawList() {
 // The whole block at a glance: own weeks, repeated ones, gaps and the test.
 function drawOverview() {
   page.style.setProperty('--kind', handlers.colorOf(scheme));
-  const locked = readOnly || scheme.locked;
+  const locked = readOnly || scheme.locked || scheme.archived;
   const weeks = blockWeeks(scheme);
   const cells = [];
   for (let week = 1; week <= TEST_WEEK; week++) {
@@ -276,6 +290,7 @@ function onClick(e) {
   else if (action === 'copy') { save(); handlers.onCopy(structuredClone(scheme)); }
   else if (action === 'workouts') { leaveField(); save(); handlers.onWorkouts(); }
   else if (action === 'lock') redraw(() => { scheme.locked = !scheme.locked; });
+  else if (action === 'archive') { redraw(() => { scheme.archived = !scheme.archived; }); save(); }
   else if (action === 'undo') {
     scheme = JSON.parse(undo.pop());
     clearTimeout(timer);

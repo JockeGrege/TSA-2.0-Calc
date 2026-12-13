@@ -6,7 +6,7 @@
 //   A session is one training day. A group is a number of equal sets:
 //   { kind: 'top' | 'backoff' | 'work' | 'test', sets, reps: { min, max }, totalReps, hold, rpe, rpeOpen, percent, percentOfTop }
 //   percentOfTop: a back-off's weight, as a part (0-1) of the top set's that day.
-//   Own schemes also have: locked, repeat (start over until the block is full) and note, and from: the worked-out scheme it
+//   Own schemes also have: locked, archived, repeat (start over until the block is full) and note, and from: the worked-out scheme it
 //   started as. A session can have a note too.
 //   In a group and in a workout line, targetKg is the real weight, never a machine's stack.
 // link:     { exerciseId, schemeId, overrides, planned, plannedBasis }
@@ -52,7 +52,7 @@ export function parseGroup(ex) {
 }
 
 // "AW Fat Grip Wrist Curl (50mm) - top set" is the top set of "AW Fat Grip Wrist Curl (50mm)".
-function splitName(name) {
+export function splitName(name) {
   const m = name.match(/^(.*?)\s+-\s+(top set|back-?off)$/i);
   if (!m) return { name: SAME_EXERCISE[name] || name, kind: null };
   return { name: m[1], kind: /^top/i.test(m[2]) ? 'top' : 'backoff' };

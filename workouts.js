@@ -4,7 +4,7 @@
 // so the log keeps saying what it was an answer to.
 // From a workout: progressionOf(), then keepOwn() or changeProgression(). connectExercises() is for either side.
 import {
-  blockWeeks, choiceFor, collectExercises, copyScheme, escapeHtml, originalLibrary, ownValues, parseGroup, resolveProfile, stable
+  blockWeeks, choiceFor, collectExercises, copyScheme, escapeHtml, originalLibrary, ownValues, parseGroup, resolveProfile, splitName, stable
 } from './library.js';
 
 const LINE_KINDS = { top: ' - top set', backoff: ' - back-off' };
@@ -322,6 +322,35 @@ export function connectExercises(profile, program, ownSchemes, exerciseIds, sche
     else links[id] = choice(id, to);
   });
   return { links, schemes };
+}
+
+// ========== RENAMING ==========
+// Gives one of the person's own exercises another name, in all workouts of this profile. It keeps its progression: a
+// worked-out one can depend on the name, so it's saved as an own one first. Returns { data, schemes, id }: what to save in
+// the profile, schemes to store, and the exercise's new id. Or { error } if the name can't be used.
+export function renameExercise(profile, program, ownSchemes, exerciseId, text, newId = uuid) {
+  const { exercises, links: current, found } = resolveProfile(profile, program, ownSchemes);
+  const { name: before } = exercises.find((e) => e.id === exerciseId);
+  const { name } = splitName(text.trim());
+  if (!name) return { error: 'An exercise needs a name.' };
+  const customExercises = Object.fromEntries(Object.entries(profile.customExercises).map(([key, lines]) => [key, lines.map((line) =>
+    (splitName(line.name).name === before ? { ...line, name: name + line.name.slice(before.length) } : line))]));
+  const id = resolveProfile({ ...profile, customExercises }, program, ownSchemes).exercises.find((e) => e.name === name)?.id;
+  if (exercises.some((e) => e.name.toLowerCase() === name.toLowerCase() || e.id === id) && id !== exerciseId) return { error: `There's already an exercise called ${name}.` };
+
+  const link = current.find((l) => l.exerciseId === exerciseId);
+  const source = found.schemes.find((s) => s.id === link.schemeId);
+  const schemes = source ? [{ ...copyScheme(source, newId(source), source.name), from: source.id }] : [];
+  const { [exerciseId]: choice, ...others } = source ? adoptScheme(profile.links, current, source, schemes[0].id) : { ...profile.links };
+  const { [exerciseId]: place, ...layout } = profile.boardLayout || {};
+  return {
+    id, schemes,
+    data: {
+      customExercises,
+      links: choice ? { ...others, [id]: choice } : others,
+      ...(profile.boardLayout ? { boardLayout: place ? { ...layout, [id]: place } : layout } : {})
+    }
+  };
 }
 
 // ========== SHOWING CHANGES ==========

@@ -76,3 +76,27 @@ test('an edited progression takes the place of the worked-out one, and goes back
   assert.equal(after.schemes.length, before.schemes.length);
   assert.ok(buildGraph(PROFILE, PROGRAM, { ownSchemes: [mine] }).schemes.some((s) => s.id === worked));
 });
+
+test('a filter hides cards without moving the others, and shows what they are connected to', () => {
+  const all = buildGraph(PROFILE, PROGRAM);
+  const some = buildGraph(PROFILE, PROGRAM, { show: 'armwrestling' });
+  assert.deepEqual(some.positions, all.positions);
+  assert.equal(all.hidden.size, 0);
+  assert.ok(some.hidden.has('tsa-ex-deadlift') && !some.hidden.has('ex-aw-back-pressure'));
+  const linked = buildGraph({ ...PROFILE, links: { 'ex-aw-back-pressure': { schemeId: 'tsa-scheme-deadlift' } } }, PROGRAM, { show: 'armwrestling' });
+  assert.ok(!linked.hidden.has('tsa-scheme-deadlift'));
+});
+
+test('an archived progression is hidden, unless an exercise still follows it', () => {
+  const ownSchemes = [{ ...newScheme('old', 'Old'), archived: true }];
+  const hidden = (options, links) => buildGraph({ ...PROFILE, links }, PROGRAM, { ownSchemes, ...options }).hidden.has('old');
+  assert.ok(hidden({}) && hidden({ show: 'all' }) && hidden({ show: 'unused' }));
+  assert.ok(!hidden({ show: 'archived' }));
+  assert.ok(!hidden({}, { 'ex-aw-back-pressure': { schemeId: 'old' } }));
+});
+
+test('the group and the left/right setting of an exercise can be changed', () => {
+  const { exercises } = buildGraph(PROFILE, PROGRAM, { details: { 'ex-aw-back-pressure': { category: 'accessory', sides: 'each' } } });
+  const { category, sides } = exercises.find((e) => e.id === 'ex-aw-back-pressure');
+  assert.deepEqual([category, sides], ['accessory', 'each']);
+});

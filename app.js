@@ -1973,8 +1973,8 @@ function updateBoard() {
       listSchemes: () => window.Firebase.listSchemes(uid),
       saveScheme: (scheme) => window.Firebase.saveScheme(uid, scheme),
       deleteScheme: (id) => window.Firebase.deleteScheme(uid, id),
-      loadNotes: () => window.Firebase.loadExerciseNotes(uid),
-      saveNote: (exercise, note) => window.Firebase.saveExerciseNote(uid, exercise.id, exercise.name, note),
+      loadDetails: () => window.Firebase.loadExerciseDetails(uid),
+      saveDetails: (exerciseId, details) => window.Firebase.saveExerciseDetails(uid, exerciseId, details),
       loadColors: () => window.Firebase.loadBoardColors(uid),
       saveColors: (colors) => window.Firebase.saveBoardColors(uid, colors),
       openPage: navigateTo,
@@ -3074,7 +3074,7 @@ async function showProgressionInForm(editing) {
     document.getElementById('edit-progression').innerHTML = `
       <div class="form-group">
         <label>Progression${found.locked ? ' (locked)' : ''}</label>
-        <select id="edit-scheme">${groups.map(([title, category]) => `<optgroup label="${title}">${found.resolved.schemes.filter((s) => s.category === category).map(option).join('')}</optgroup>`).join('')}</select>
+        <select id="edit-scheme">${groups.map(([title, category]) => `<optgroup label="${title}">${found.resolved.schemes.filter((s) => s.category === category && (!s.archived || s.id === found.scheme.id)).map(option).join('')}</optgroup>`).join('')}</select>
       </div>`;
     const target = document.getElementById('edit-target');
     if (!target.value && found.group.targetKg != null) target.value = found.group.targetKg;
