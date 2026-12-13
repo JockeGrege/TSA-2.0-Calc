@@ -345,6 +345,24 @@ async function deleteScheme(uid, schemeId) {
   applyLocally(deleteDoc(schemeDocRef(uid, schemeId)), "the progression's deletion");
 }
 
+// The person's machines and what their numbers really weigh (see machines.js for what's in one).
+function machineDocRef(uid, machineId) {
+  return doc(db, "users", uid, "equipment", machineId);
+}
+
+async function listMachines(uid) {
+  const snap = await readDocs(collection(db, "users", uid, "equipment"), { allowEmpty: true });
+  return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+}
+
+async function saveMachine(uid, machine) {
+  applyLocally(setDoc(machineDocRef(uid, machine.id), { ...machine, updatedAt: serverTimestamp() }), "the machine");
+}
+
+async function deleteMachine(uid, machineId) {
+  applyLocally(deleteDoc(machineDocRef(uid, machineId)), "the machine's deletion");
+}
+
 // What the person wrote or chose for exercises, the same in every profile: { exerciseId: { name, note, category, sides } }.
 async function loadExerciseDetails(uid) {
   const snap = await readDocs(collection(db, "users", uid, "exercises"), { allowEmpty: true });
@@ -475,6 +493,9 @@ window.Firebase = {
   listSchemes,
   saveScheme,
   deleteScheme,
+  listMachines,
+  saveMachine,
+  deleteMachine,
   loadExerciseDetails,
   saveExerciseDetails,
   loadBoardColors,

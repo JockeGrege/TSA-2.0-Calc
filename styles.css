@@ -1528,8 +1528,38 @@ input.rpe-red {
 .note-field-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
 .note-field-head label { margin: 0; }
 .note-field-head .btn { padding: 6px 12px; font-size: 0.85rem; }
-.note-field textarea { display: block; width: 100%; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); color: var(--text); font: inherit; font-size: 1rem; line-height: 1.5; resize: vertical; }
-.note-field textarea:focus { outline: none; border-color: var(--accent); }
+.note-field textarea, .machines textarea { display: block; width: 100%; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); color: var(--text); font: inherit; font-size: 1rem; line-height: 1.5; resize: vertical; }
+.note-field textarea:focus, .machines textarea:focus { outline: none; border-color: var(--accent); }
 .note-field.is-full { position: fixed; top: 0; left: 0; z-index: 5; display: flex; flex-direction: column; width: 100%; height: 100%; margin: 0; padding: calc(12px + env(safe-area-inset-top)) max(16px, calc(50vw - 400px)) calc(16px + env(safe-area-inset-bottom)); background: var(--bg-card); }
 .note-field.is-full textarea { flex: 1; height: auto !important; resize: none; }
 #edit-scheme:disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* Machines (machine-editor.js) */
+.machines h2 { margin: 28px 0 8px; font-size: 1rem; }
+.machines .note { margin: 6px 0 10px; }
+.machines .machine-note { margin-top: 28px; }
+.machine-row { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-card); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.machine-row span { color: var(--text-muted); font-size: 0.85rem; }
+.machine-kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.machine-even summary { color: var(--text-muted); font-size: 0.85rem; cursor: pointer; }
+.machine-even-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+.machine-even-fields .btn { grid-column: 1 / -1; }
+.machine-table { display: grid; gap: 6px; }
+.machine-line { display: grid; grid-template-columns: 1fr 1fr 1.1fr 36px; gap: 8px; align-items: center; font-variant-numeric: tabular-nums; }
+#machine-all .machine-line { grid-template-columns: 1fr 1fr 1.6fr; }
+.machine-line.is-head { color: var(--text-muted); font-size: 0.8rem; }
+.machine-line input { padding: 9px 10px; }
+.machine-line input::placeholder { color: var(--text-muted); }
+.machine-line output { color: var(--text-muted); font-size: 0.85rem; }
+.machine-line output.is-off { color: var(--warning); }
+.machine-line .btn-icon { width: 36px; height: 36px; font-size: 1.1rem; }
+.machine-warning { color: var(--warning); font-size: 0.85rem; }
+.machine-warning:not(:empty) { margin-top: 12px; }
+.machine-formula { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.machine-chart { display: block; width: 100%; height: auto; touch-action: pan-y; }
+.machine-curve { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; }
+.machine-curve.is-estimate { stroke-dasharray: 2 5; }
+.machine-reading { fill: var(--accent); stroke: var(--bg); stroke-width: 2; }
+.machine-reading.is-yours { fill: var(--bg); stroke: var(--accent); }
+.machine-cursor { stroke: var(--text-muted); stroke-width: 1; }
+.machine-chart-area { fill: transparent; }

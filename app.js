@@ -104,6 +104,7 @@ const state = {
   viewHistory: [], // back-stack of prior views; goBack() pops it
   currentWeek: null,
   currentDayIdx: 0,
+  machineId: null, // the one open in the 'machine' view
   maxes: {
     squat: { weight: '', reps: '', rpe: '', e1rm: null },
     bench: { weight: '', reps: '', rpe: '', e1rm: null },
@@ -919,6 +920,9 @@ function render() {
   } else if (state.view === 'board' || state.view === 'scheme') {
     headerTitle.textContent = 'Board';
     mainEl.innerHTML = '';
+  } else if (state.view === 'machines' || state.view === 'machine') {
+    headerTitle.textContent = state.view === 'machines' ? 'Machines' : 'Machine';
+    renderMachines();
   } else if (state.view === 'plates') {
     headerTitle.textContent = 'Plate Calculator';
     renderPlateCalculator();
@@ -1523,6 +1527,7 @@ function renderProfiles() {
     <p class="note" style="margin:4px 0 12px;">Choose your own setup — with or without Squat/Bench/Deadlift tracking, and your own week names.</p>
     <button class="btn btn-secondary btn-block mt-2" onclick="openDuplicateProfileModal()">Duplicate Current Profile</button>
     <button class="btn btn-secondary btn-block mt-2" onclick="openManageBlueprintsModal()">Manage Blueprints</button>
+    <button class="btn btn-secondary btn-block mt-2" onclick="navigateTo('machines')">Machines</button>
     <button class="btn btn-secondary btn-block mt-2" onclick="importProfileHandler()">Import Profile from File</button>
     ${IS_NATIVE ? '' : '<button class="btn btn-secondary btn-block mt-2 board-entry" onclick="goBoard()">Open Board</button>'}
     ${themeSection}
@@ -1911,6 +1916,45 @@ function goProfiles() {
 
 function goPlates() {
   navigateTo('plates');
+}
+
+// ========== MACHINES ==========
+// What a machine's number is in real weight: machine-editor.js, loaded when it's first opened.
+async function renderMachines() {
+  const { uid } = state.user;
+  const { view, machineId } = state;
+  let editor;
+  try {
+    editor = await import('./machine-editor.js');
+  } catch (e) {
+    console.warn('Could not load the machines page', e);
+    mainEl.innerHTML = '<div class="empty-state"><p>Could not open this page. Check your connection and try again.</p></div>';
+    return;
+  }
+  if (state.view !== view || state.machineId !== machineId || state.user?.uid !== uid) return;
+  editor.show(mainEl, view, view === 'machine' ? machineId : null, {
+    uid,
+    list: () => window.Firebase.listMachines(uid),
+    save: (machine) => window.Firebase.saveMachine(uid, machine),
+    remove: (id) => window.Firebase.deleteMachine(uid, id),
+    toast: showToast,
+    open: (id) => { state.machineId = id; navigateTo('machine'); },
+    askToDelete: askToDeleteMachine
+  });
+}
+
+function askToDeleteMachine(name, yes) {
+  beginInfoModal({ mode: 'delete-machine' }, 'Delete this machine?');
+  document.getElementById('modal-body').innerHTML = `<p>${escapeHtml(name)}</p><button id="confirm-delete" class="btn btn-danger btn-block mt-4">Delete</button>`;
+  document.getElementById('confirm-delete').onclick = () => {
+    performCloseModal();
+    yes();
+    performGoBack();
+    // One step for the window and one for the editor: two calls would be answered as if the second were the person's own.
+    suppressPopstate = true;
+    history.go(-2);
+  };
+  openModalOverlay();
 }
 
 // The board (exercises and their progression schemes) is website only and loaded when it's first opened.
