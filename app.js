@@ -3165,8 +3165,9 @@ async function showProgressionInForm(editing) {
     const option = (s) => `<option value="${escapeHtml(s.id)}" ${s.id === found.scheme.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`;
     document.getElementById('edit-progression').innerHTML = `
       <div class="form-group">
-        <label>Progression${found.locked ? ' (locked)' : ''}</label>
-        <select id="edit-scheme">${groups.map(([title, category]) => `<optgroup label="${title}">${found.resolved.schemes.filter((s) => s.category === category && (!s.archived || s.id === found.scheme.id)).map(option).join('')}</optgroup>`).join('')}</select>
+        <label for="edit-scheme">Progression${found.locked ? ' (locked)' : ''}</label>
+        <select id="edit-scheme" ${found.locked ? 'disabled' : ''}>${groups.map(([title, category]) => `<optgroup label="${title}">${found.resolved.schemes.filter((s) => s.category === category && (!s.archived || s.id === found.scheme.id)).map(option).join('')}</optgroup>`).join('')}</select>
+        ${found.locked ? '<p class="note">To follow another progression, connect the exercise on the board.</p>' : ''}
       </div>
       ${IS_NATIVE ? '' : '<button class="btn btn-secondary btn-block board-entry" onclick="openOnBoard()">Open on the board</button>'}`;
     const target = document.getElementById('edit-target');

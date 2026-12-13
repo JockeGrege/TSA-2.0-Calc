@@ -1532,3 +1532,4 @@ input.rpe-red {
 .note-field textarea:focus { outline: none; border-color: var(--accent); }
 .note-field.is-full { position: fixed; top: 0; left: 0; z-index: 5; display: flex; flex-direction: column; width: 100%; height: 100%; margin: 0; padding: calc(12px + env(safe-area-inset-top)) max(16px, calc(50vw - 400px)) calc(16px + env(safe-area-inset-bottom)); background: var(--bg-card); }
 .note-field.is-full textarea { flex: 1; height: auto !important; resize: none; }
+#edit-scheme:disabled { opacity: 0.6; cursor: not-allowed; }
