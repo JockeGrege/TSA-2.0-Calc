@@ -147,8 +147,9 @@ body.board-open { overflow: hidden; }
 /* The Progressions page (scheme-editor.js), on top of the board. */
 .scheme-page { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; background: var(--bg); }
 .scheme-page.hidden { display: none; }
-.scheme-name { flex: 1; min-width: 0; height: 40px; padding: 0 10px; border: 1px solid transparent; border-radius: var(--radius-sm); background: none; color: var(--text); font: inherit; font-size: 1.15rem; font-weight: 600; }
-.scheme-name:hover:enabled { border-color: var(--border); }
+.scheme-name { flex: 1; min-width: 0; height: 40px; max-width: 560px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-card); color: var(--text); font: inherit; font-size: 1.15rem; font-weight: 600; }
+.scheme-name:disabled { border-color: transparent; background: none; }
+.scheme-name + .board-tools { margin-left: auto; }
 .scheme-main { flex: 1; display: flex; min-height: 0; }
 .scheme-list { width: 290px; flex: none; overflow-y: auto; padding: 16px 12px 40px; border-right: 1px solid var(--border); }
 .scheme-list .btn { width: 100%; }

@@ -3,7 +3,7 @@
 import {
   analyzeProfile, applyChoices, blockWeeks, copyScheme, describeGroup, escapeHtml as esc, METHODS, newScheme, originalLibrary, ruleText, testGroup
 } from './library.js';
-import { closeEditor, openEditor } from './scheme-editor.js';
+import { closeEditor, openEditor, selectName } from './scheme-editor.js';
 
 const CARD_W = 250;
 const CARD_H = { exercise: 64, scheme: 104 };
@@ -253,10 +253,14 @@ function createScheme(at = null) {
   showInEditor(scheme.id);
 }
 
+// For a scheme that was just made: its name is ready to be typed over.
 function showInEditor(id) {
-  if (page !== 'scheme') { openProgressions(id); return; }
-  editing = id;
-  showEditor();
+  if (page !== 'scheme') openProgressions(id);
+  else {
+    editing = id;
+    showEditor();
+  }
+  selectName();
 }
 
 function freeName(name) {

@@ -49,6 +49,10 @@ function leaveField() {
   if (page?.contains(document.activeElement)) document.activeElement.blur();
 }
 
+export function selectName() {
+  page.querySelector('.scheme-name').select();
+}
+
 export function closeEditor() {
   if (!scheme) return;
   leaveField();
@@ -96,7 +100,7 @@ function draw() {
   page.innerHTML = `
     <header class="board-bar">
       <button class="btn-icon" data-do="back" aria-label="Back to the board" title="Back to the board"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button>
-      <input class="scheme-name" data-set="name" aria-label="Name" value="${esc(scheme.name)}" maxlength="80" ${locked ? 'disabled' : ''} />
+      <input class="scheme-name" data-set="name" aria-label="Name" title="Name" placeholder="Name" value="${esc(scheme.name)}" maxlength="80" ${locked ? 'disabled' : ''} />
       <div class="board-tools">
         ${readOnly ? '<button class="btn btn-primary" data-do="copy">Copy and edit</button>' : `
         <button class="btn btn-secondary" data-do="undo" ${undo.length && !locked ? '' : 'disabled'}>Undo</button>
