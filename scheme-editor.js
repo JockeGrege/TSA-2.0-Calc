@@ -1,7 +1,8 @@
-// The editor of one progression scheme: a page on top of the board (board.js). Every change is saved as it's made.
+// The Progressions page, on top of the board (board.js): all schemes in a sidebar, and the editor of the chosen one.
+// Every change is saved as it's made.
 import {
-  addGroup, addWeek, BLOCK_WEEKS, blockWeeks, DEFAULT_TEST, duplicateWeek, escapeHtml as esc, METHODS, newScheme, parseNumber,
-  parseRange, removeWeek, TEST_WEEK
+  addGroup, addWeek, BLOCK_WEEKS, blockWeeks, duplicateWeek, escapeHtml as esc, lastBodyWeek, METHODS, newScheme, parseNumber,
+  parseRange, removeWeek, setTest, TEST_WEEK, testGroup
 } from './library.js';
 
 const METHOD_HELP = {
@@ -14,31 +15,43 @@ const METHOD_HELP = {
   custom: 'Your own rules. Write them in the note.'
 };
 const ADDS_WEIGHT = ['double', 'time', 'rpe', 'custom'];
-const KIND_NAMES = { top: 'Top set', backoff: 'Back-off sets', work: 'Sets' };
+const KIND_NAMES = { top: 'Top set', backoff: 'Back-off sets', work: 'Sets', test: 'Max test' };
 const SAVE_DELAY_MS = 500;
 const UNDO_STEPS = 50;
 
 let page = null;
 let scheme = null;     // the working copy
-let handlers = null;   // { colorOf, onChange, onCopy, onDelete, onBack }
+let handlers = null;
+let readOnly = false;  // an original
+let canDelete = false;
 let undo = [];
 let timer = null;
 
-export function openEditor(original, options) {
-  handlers = options;
+// options: { readOnly, canDelete }. actions: { groups(), colorOf(scheme), onSelect(id), onNew(), onChange(scheme),
+//   onCopy(scheme), onDelete(scheme), onBack() }; groups() gives [{ title, schemes: [{ id, name, locked, color, users }] }].
+export function openEditor(original, options, actions) {
+  handlers = actions;
   if (scheme?.id === original.id) return; // the app drew itself again: keep what's being typed
+  leaveField();
   save();
+  ({ readOnly, canDelete } = options);
   scheme = structuredClone(original);
   undo = [];
   if (!page) build();
   page.classList.remove('hidden');
   draw();
   page.querySelector('.scheme-body').scrollTop = 0;
+  page.querySelector('.scheme-list [aria-current]')?.scrollIntoView({ block: 'nearest' });
+}
+
+// A field still being edited counts as a change.
+function leaveField() {
+  if (page?.contains(document.activeElement)) document.activeElement.blur();
 }
 
 export function closeEditor() {
   if (!scheme) return;
-  document.activeElement?.blur?.(); // a field still being edited counts as a change
+  leaveField();
   save();
   scheme = null;
   page.classList.add('hidden');
@@ -49,6 +62,10 @@ function save() {
   clearTimeout(timer);
   timer = null;
   handlers.onChange(structuredClone(scheme));
+  canDelete = true;
+  drawList();
+  const button = page.querySelector('[data-do="delete"]');
+  if (button) button.disabled = scheme.locked;
 }
 
 // Makes a change, keeping the state before it for Undo.
@@ -73,35 +90,58 @@ function build() {
 
 // ========== DRAWING ==========
 function draw() {
-  const { locked } = scheme;
+  const locked = readOnly || scheme.locked;
+  const scrolled = page.querySelector('.scheme-body')?.scrollTop ?? 0;
+  const listScrolled = page.querySelector('.scheme-list')?.scrollTop ?? 0;
   page.innerHTML = `
     <header class="board-bar">
       <button class="btn-icon" data-do="back" aria-label="Back to the board" title="Back to the board"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button>
       <input class="scheme-name" data-set="name" aria-label="Name" value="${esc(scheme.name)}" maxlength="80" ${locked ? 'disabled' : ''} />
       <div class="board-tools">
+        ${readOnly ? '<button class="btn btn-primary" data-do="copy">Copy and edit</button>' : `
         <button class="btn btn-secondary" data-do="undo" ${undo.length && !locked ? '' : 'disabled'}>Undo</button>
         <button class="btn btn-secondary" data-do="copy">Copy</button>
         <button class="btn btn-secondary" data-do="lock" aria-pressed="${locked}">${locked ? 'Unlock' : 'Lock'}</button>
-        <button class="btn btn-danger" data-do="delete" ${locked ? 'disabled' : ''}>Delete</button>
+        <button class="btn btn-danger" data-do="delete" ${locked || !canDelete ? 'disabled' : ''}>Delete</button>`}
       </div>
     </header>
+    <div class="scheme-main">
+    <nav class="scheme-list" aria-label="Progressions"></nav>
     <div class="scheme-body">
-      ${locked ? '<p class="scheme-locked">This progression is locked, so it can\'t be changed by accident. Unlock it to edit.</p>' : ''}
+      ${readOnly ? '<p class="scheme-locked">Part of the original TSA program, so it can\'t be changed. Copy it to make your own version.</p>'
+    : locked ? '<p class="scheme-locked">This progression is locked, so it can\'t be changed by accident. Unlock it to edit.</p>' : ''}
       <div id="scheme-overview"></div>
       <div class="scheme-columns">
         <fieldset class="scheme-weeks" ${locked ? 'disabled' : ''}>
           ${scheme.weeks.map(weekHtml).join('')}
-          ${(scheme.weeks.at(-1)?.week ?? 0) < TEST_WEEK ? '<button class="btn-add" data-do="add-week">+ Add week</button>' : ''}
+          ${lastBodyWeek(scheme) < BLOCK_WEEKS ? '<button class="btn-add" data-do="add-week">+ Add week</button>' : ''}
         </fieldset>
         <fieldset class="scheme-settings" ${locked ? 'disabled' : ''}>${settingsHtml()}</fieldset>
       </div>
+    </div>
     </div>`;
   drawOverview();
+  drawList();
+  page.querySelector('.scheme-body').scrollTop = scrolled;
+  page.querySelector('.scheme-list').scrollTop = listScrolled;
+}
+
+function drawList() {
+  const list = page.querySelector('.scheme-list');
+  const item = (s) => {
+    const current = s.id === scheme.id;
+    const uses = s.users === 1 ? '1 exercise' : `${s.users} exercises`;
+    return `<button data-do="select" data-id="${esc(s.id)}" ${current ? 'aria-current="true"' : ''}>
+      <i style="background:${s.color}"></i><span>${esc(current ? scheme.name : s.name)}<small>${s.users ? `Used by ${uses}` : 'Not used in this profile'}${s.locked ? ', locked' : ''}</small></span></button>`;
+  };
+  list.innerHTML = `<button class="btn btn-primary" data-do="new">New progression</button>
+    ${handlers.groups().filter((g) => g.schemes.length).map((g) => `<h2>${g.title}</h2>${g.schemes.map(item).join('')}`).join('')}`;
 }
 
 // The whole block at a glance: own weeks, repeated ones, gaps and the test.
 function drawOverview() {
   page.style.setProperty('--kind', handlers.colorOf(scheme));
+  const locked = readOnly || scheme.locked;
   const weeks = blockWeeks(scheme);
   const cells = [];
   for (let week = 1; week <= TEST_WEEK; week++) {
@@ -111,9 +151,9 @@ function drawOverview() {
     const percent = Math.max(0, ...groups.map((g) => g.percent ?? 0));
     const effort = rpe ? rpe / 10 : percent;
     const height = effort ? Math.round(6 + Math.min(1, Math.max(0, (effort - 0.55) / 0.4)) * 30) : w ? 10 : 2;
-    const label = !w ? 'Nothing planned' : w.test ? 'Max test' : w.repeats ? `Same as week ${w.repeats}` : rpe ? `RPE ${rpe}` : percent ? `${Math.round(percent * 1000) / 10}%` : 'Planned';
-    const action = !w && !scheme.locked ? `data-do="add-week" data-week="${week}" title="Add week ${week}"` : w && !w.test ? `data-do="go" data-week="${w.repeats ?? week}"` : 'disabled';
-    cells.push(`<button class="scheme-cell${!w ? ' is-empty' : w.repeats ? ' is-again' : ''}" ${action}><i style="height:${height}px"></i><b>${week}</b><span>${!w && !scheme.locked ? '+ Add' : label}</span></button>`);
+    const label = !w ? 'Nothing planned' : w.repeats ? `Same as week ${w.repeats}` : groups.some((g) => g.kind === 'test') ? 'Max test' : rpe ? `RPE ${rpe}` : percent ? `${Math.round(percent * 1000) / 10}%` : 'Planned';
+    const action = !w && !locked ? `data-do="add-week" data-week="${week}" title="Add week ${week}"` : w ? `data-do="go" data-week="${w.repeats ?? week}"` : 'disabled';
+    cells.push(`<button class="scheme-cell${!w ? ' is-empty' : w.repeats ? ' is-again' : ''}" ${action}><i style="height:${height}px"></i><b>${week}</b><span>${!w && !locked ? '+ Add' : label}</span></button>`);
   }
   page.querySelector('#scheme-overview').innerHTML = cells.join('');
 }
@@ -126,7 +166,7 @@ function weekHtml(w, wi) {
     <section class="scheme-week" data-week-index="${wi}" id="scheme-week-${w.week}">
       <div class="scheme-week-head">
         <h2>Week ${w.week}</h2>
-        <button class="link-btn" data-do="duplicate-week" ${(scheme.weeks.at(-1).week < TEST_WEEK) ? '' : 'disabled'}>Duplicate</button>
+        <button class="link-btn" data-do="duplicate-week" ${w.week < TEST_WEEK && lastBodyWeek(scheme) < BLOCK_WEEKS ? '' : 'disabled'}>Duplicate</button>
         <button class="link-btn" data-do="remove-week" ${scheme.weeks.length > 1 ? '' : 'disabled'}>Remove</button>
       </div>
       ${w.sessions.map((s, si) => sessionHtml(s, wi, si, w.sessions.length)).join('')}
@@ -147,6 +187,7 @@ function sessionHtml(s, wi, si, count) {
         <button data-do="add-group" data-kind="backoff">+ Back-off sets</button>
         <button data-do="add-group" data-kind="work">+ Sets</button>
       </div>
+      <label class="scheme-note">Note for ${count > 1 ? `training day ${si + 1}` : 'this training day'}<textarea data-session-note rows="${s.note ? 2 : 1}" maxlength="1000" placeholder="Anything to remember that day">${esc(s.note || '')}</textarea></label>
     </div>`;
 }
 
@@ -168,8 +209,9 @@ function groupHtml(g, where, gi) {
 
 function settingsHtml() {
   const option = (value, label, current) => `<option value="${value}" ${value === current ? 'selected' : ''}>${label}</option>`;
-  const { rules, test } = scheme;
-  const last = scheme.weeks.at(-1)?.week ?? 0;
+  const { rules } = scheme;
+  const last = lastBodyWeek(scheme);
+  const test = testGroup(scheme);
   return `
     <label class="scheme-field">Method
       <select data-set="method">${Object.entries(METHODS).map(([id, name]) => option(id, name, scheme.method)).join('')}</select></label>
@@ -185,15 +227,12 @@ function settingsHtml() {
     <label class="scheme-toggle"><input type="checkbox" data-set="repeat" ${scheme.repeat ? 'checked' : ''} ${last >= BLOCK_WEEKS ? 'disabled' : ''} /> Repeat until week ${BLOCK_WEEKS}</label>
     <p class="scheme-help">${last >= BLOCK_WEEKS ? `It already has ${last} weeks, so there's nothing to repeat.` : `After week ${last} it starts over from week 1.`}</p>
     <label class="scheme-toggle"><input type="checkbox" data-set="test" ${test ? 'checked' : ''} /> Max test in week ${TEST_WEEK}</label>
-    ${test ? `<div class="scheme-pair">
-        <label class="scheme-field">Reps<input data-set="testReps" inputmode="numeric" value="${test.reps}" /></label>
-        <label class="scheme-field">RPE<input data-set="testRpe" inputmode="decimal" value="${test.rpe}" /></label>
-      </div>` : ''}
-    ${test && scheme.weeks.some((w) => w.week === TEST_WEEK) ? `<p class="scheme-help">The test replaces week ${TEST_WEEK}. Turn it off to use your own week again.</p>` : ''}
-    <label class="scheme-field">Group on the board
-      <select data-set="category">${option('armwrestling', 'Armwrestling', scheme.category)}${option('accessory', 'Other', scheme.category)}</select></label>
+    ${test ? `<p class="scheme-help">Change its reps and RPE in week ${TEST_WEEK}.</p>` : ''}
+    ${readOnly ? '' : `<label class="scheme-field">Group on the board
+      <select data-set="category">${option('armwrestling', 'Armwrestling', scheme.category)}${option('accessory', 'Other', scheme.category)}</select></label>`}
     <label class="scheme-field">Note<textarea data-set="note" rows="4" maxlength="2000">${esc(scheme.note || '')}</textarea></label>
-    <p class="scheme-help">Target is always the real weight. It's a suggestion for every exercise that follows this progression; an exercise's own target comes first.</p>`;
+    <p class="scheme-help">Target is always the real weight. It's a suggestion for every exercise that follows this progression; an exercise's own target comes first.</p>
+    <p class="scheme-help">Your workouts don't follow the board yet. They stay as they are in the program.</p>`;
 }
 
 // ========== CHANGES ==========
@@ -208,6 +247,8 @@ function onClick(e) {
   const redraw = (edit) => { change(edit); draw(); };
   if (action === 'back') handlers.onBack();
   else if (action === 'go') page.querySelector(`#scheme-week-${button.dataset.week}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  else if (action === 'select') { leaveField(); handlers.onSelect(button.dataset.id); }
+  else if (action === 'new') { leaveField(); save(); handlers.onNew(); }
   else if (action === 'copy') { save(); handlers.onCopy(structuredClone(scheme)); }
   else if (action === 'lock') redraw(() => { scheme.locked = !scheme.locked; });
   else if (action === 'undo') {
@@ -216,23 +257,22 @@ function onClick(e) {
     timer = setTimeout(save, SAVE_DELAY_MS);
     draw();
   } else if (action === 'delete') {
-    if (!confirm(`Delete "${scheme.name}"? This cannot be undone.`)) return;
+    if (!confirm(`Delete "${scheme.name}"? Exercises that use it, in any profile, go back to the progression in their program. This cannot be undone.`)) return;
     clearTimeout(timer);
     timer = null; // or leaving would save it again
     const gone = scheme;
     scheme = null;
-    page.classList.add('hidden');
     handlers.onDelete(gone);
   } else if (action === 'add-week') {
     const week = Number(button.dataset.week) || undefined;
     redraw(() => addWeek(scheme, week));
-    page.querySelector(`#scheme-week-${week ?? scheme.weeks.at(-1).week}`).scrollIntoView({ block: 'nearest' });
+    page.querySelector(`#scheme-week-${week ?? lastBodyWeek(scheme)}`).scrollIntoView({ block: 'nearest' });
   } else if (action === 'duplicate-week') redraw(() => duplicateWeek(scheme, wi));
   else if (action === 'remove-week') redraw(() => removeWeek(scheme, wi));
   else if (action === 'add-day') {
     redraw(() => {
       const { sessions } = scheme.weeks[wi];
-      sessions.push({ ...structuredClone(sessions.at(-1)), day: sessions.at(-1).day + 1 });
+      sessions.push({ ...structuredClone(sessions.at(-1)), note: '', day: sessions.at(-1).day + 1 });
     });
   } else if (action === 'remove-day') redraw(() => scheme.weeks[wi].sessions.splice(si, 1));
   else if (action === 'add-group') redraw(() => addGroup(scheme.weeks[wi].sessions[si], button.dataset.kind));
@@ -246,11 +286,17 @@ function onChange(e) {
   if (el.dataset.field) {
     const group = scheme.weeks[indexOf(el, 'week')].sessions[indexOf(el, 'session')].groups[indexOf(el, 'group')];
     change(() => setGroupField(group, el.dataset.field, el.value));
+    if (el.dataset.field === 'kind') page.querySelector('.scheme-settings').innerHTML = settingsHtml(); // the test may have come or gone
     const row = el.closest('tr');
     row.className = `scheme-group-${group.kind}`;
     const shown = { sets: num(group.sets), reps: repsValue(group), hold: num(group.hold), rpe: group.rpe == null ? '' : `${group.rpe}${group.rpeOpen ? '+' : ''}`, percent: group.percent == null ? '' : Math.round(group.percent * 1000) / 10, targetKg: num(group.targetKg) };
     row.querySelectorAll('input').forEach((input) => { input.value = shown[input.dataset.field]; });
     drawOverview();
+  } else if (el.hasAttribute('data-session-note')) {
+    change(() => { scheme.weeks[indexOf(el, 'week')].sessions[indexOf(el, 'session')].note = el.value.trim(); });
+  } else if (el.dataset.set === 'test') {
+    change(() => setTest(scheme, el.checked));
+    draw();
   } else if (el.dataset.set) {
     change(() => setSchemeField(el.dataset.set, el));
     if (el.dataset.set === 'name') el.value = scheme.name;
@@ -285,9 +331,6 @@ function setSchemeField(field, el) {
     scheme.method = value;
     if (value === 'double' && !scheme.rules) scheme.rules = newScheme('', '').rules;
   } else if (field === 'repeat') scheme.repeat = el.checked;
-  else if (field === 'test') scheme.test = el.checked ? { ...DEFAULT_TEST } : null;
-  else if (field === 'testReps') scheme.test.reps = parseNumber(value, 'reps') ?? scheme.test.reps;
-  else if (field === 'testRpe') scheme.test.rpe = parseNumber(value, 'rpe') ?? scheme.test.rpe;
   else if (field === 'category' || field === 'note') scheme[field] = value;
   else {
     scheme.rules = { increment: null, maxRpe: null, earnedBy: 'allSets', ...scheme.rules };

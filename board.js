@@ -1,7 +1,7 @@
 // The board: a full-screen map of a profile's exercises and the progression schemes they follow. Website only;
 // app.js loads this file when the board is opened.
 import {
-  analyzeProfile, blockWeeks, copyScheme, describeGroup, escapeHtml as esc, METHODS, newScheme, originalLibrary, ruleText
+  analyzeProfile, applyChoices, blockWeeks, copyScheme, describeGroup, escapeHtml as esc, METHODS, newScheme, originalLibrary, ruleText, testGroup
 } from './library.js';
 import { closeEditor, openEditor } from './scheme-editor.js';
 
@@ -53,97 +53,214 @@ let graph = null;          // { exercises, schemes, links, positions, blocks, sy
 let profile = null;        // the profile shown
 let ownSchemes = null;     // the person's own schemes, the same for every profile
 let colors = null;         // { groups, schemes }: colours that were changed
-let editing = null;        // the scheme open in the editor
+let notes = null;          // { exerciseId: note }
+let editing = null;        // id of the scheme on the Progressions page
+let drafts = new Map();    // worked-out scheme's id -> the id it gets once it's edited
 let layoutTimer = null;
-let selected = null;       // id of the card shown in the panel
+let selected = null;       // what the panel shows: a card's id or 'colors'
+let chosen = new Set();    // the selected cards
+let connecting = null;     // { ids, sticky }: an arrow being dragged to another scheme, for these exercises
 let view = { x: 0, y: 0, zoom: 1 };
 let profileId = null;
 let showAll = false;
 let loads = 0;             // numbers the loads, so a slow one can't replace a later choice
 
-// options: { profiles, profileId, program, loadProfile(id), saveLayout(id, positions), listSchemes(), saveScheme(scheme),
-//   deleteScheme(id), loadColors(), saveColors(colors), openPage('scheme'), onClose() }
-export function open(options) {
+// What was open when the page was left, for a reload: { profileId, view, showAll, editing }.
+const SESSION_KEY = 'anvil-board';
+function remember() {
+  if (!root || root.classList.contains('hidden')) return;
+  const editedFrom = [...drafts].find(([, id]) => id === editing)?.[0];
+  try { sessionStorage.setItem(SESSION_KEY, JSON.stringify({ profileId, view, showAll, editing: editedFrom || editing })); } catch (e) { /* it then starts fresh */ }
+}
+function remembered() {
+  try { return JSON.parse(sessionStorage.getItem(SESSION_KEY)); } catch (e) { return null; }
+}
+
+// options: { profiles, profileId, program, resume, loadProfile(id), saveLayout(id, positions), saveLinks(id, links),
+//   listSchemes(), saveScheme(scheme), deleteScheme(id), loadNotes(), saveNote(exercise, note), loadColors(),
+//   saveColors(colors), openPage('scheme'), onClose() }. resume: as it was before the page was reloaded.
+export async function open(options) {
   app = options;
   if (!root) build();
   root.classList.remove('hidden');
   document.body.classList.add('board-open');
-  selected = null;
+  const before = options.resume ? remembered() : null;
+  const startId = app.profiles.some((p) => p.id === before?.profileId) ? before.profileId : app.profileId;
+  showAll = !!before?.showAll;
+  root.querySelector('#board-all').checked = showAll;
   root.querySelector('#board-search').value = '';
   const choice = root.querySelector('#board-profile');
   choice.innerHTML = app.profiles.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}${p.hidden ? ' (hidden)' : ''}</option>`).join('');
-  choice.value = app.profileId;
-  choice.focus({ preventScroll: true });
+  choice.value = startId;
   ownSchemes = null;
   colors = null;
-  load(app.profileId);
+  notes = null;
+  editing = before?.editing ?? null;
+  await load(startId);
+  if (before?.view && profile) { view = before.view; applyView(); }
+  if (page === 'scheme' && profile) showEditor();
 }
 
 export function close() {
   if (!root) return;
   closeEditor();
+  leaveNote();
   saveLayoutNow();
+  closeMenu();
+  stopConnecting();
+  editing = null;
+  page = null;
   root.classList.add('hidden');
   document.body.classList.remove('board-open');
   loads++;
 }
 
-// Two pages: the board, and the editor of one scheme on top of it. app.js calls this when its view changes, so the
-// browser's back button works.
-export function showPage(page) {
-  if (page === 'scheme' && editing) {
-    openEditor(editing, {
-      colorOf,
-      onChange: (scheme) => {
-        ownSchemes = [...ownSchemes.filter((s) => s.id !== scheme.id), scheme];
-        app.saveScheme(scheme);
-      },
-      onCopy: copyAndEdit,
-      onDelete: (scheme) => {
-        ownSchemes = ownSchemes.filter((s) => s.id !== scheme.id);
-        app.deleteScheme(scheme.id);
-        selected = null;
-        app.onClose();
-      },
-      onBack: () => app.onClose()
-    });
-    return;
-  }
-  if (!editing) return;
+// Two pages: the board, and the progressions on top of it. app.js calls this when its view changes, so the browser's
+// back button works.
+let page = null;
+export function showPage(next) {
+  const previous = page;
+  page = next;
+  if (!profile) return; // still loading; open() continues from there
+  if (page === 'scheme') { showEditor(); return; }
+  if (previous !== 'scheme') return;
   closeEditor();
-  const { id } = editing;
+  const id = editing;
   editing = null;
-  if (!profile) return;
   refresh();
   if (graph.positions[id]) { select(id); reveal(id); }
 }
 
-function edit(scheme) {
-  editing = scheme;
+// ========== PROGRESSIONS ==========
+const isOwn = (id) => ownSchemes.some((s) => s.id === id);
+const isOriginal = (scheme) => scheme.category === 'original';
+const draftId = (scheme) => {
+  if (!drafts.has(scheme.id)) drafts.set(scheme.id, crypto.randomUUID());
+  return drafts.get(scheme.id);
+};
+
+// Every scheme there is: the person's own, the ones worked out from this profile's program, and all originals.
+const allSchemes = () => [...graph.schemes.filter((s) => !isOriginal(s)), ...originalLibrary(app.program).schemes];
+
+function openProgressions(id = null) {
+  editing = id;
   app.openPage('scheme');
 }
 
-const isEditable = (scheme) => ownSchemes.some((s) => s.id === scheme.id);
+// A worked-out scheme is opened under the id it will have once something is changed; until then nothing is saved.
+function showEditor() {
+  const schemes = allSchemes();
+  const scheme = schemes.find((s) => s.id === editing || drafts.get(s.id) === editing) || schemes[0];
+  const isDraft = !isOwn(scheme.id) && !isOriginal(scheme);
+  editing = isDraft ? draftId(scheme) : scheme.id;
+  openEditor(isDraft ? copyScheme(scheme, editing, scheme.name) : scheme, { readOnly: isOriginal(scheme), canDelete: isOwn(scheme.id) }, {
+    colorOf: (s) => colorOf({ ...s, id: graph.schemes.find((x) => drafts.get(x.id) === s.id)?.id ?? s.id }),
+    groups: () => BLOCKS.map(({ id, title }) => ({
+      title,
+      schemes: allSchemes().filter((s) => s.category === id).map((s) => ({
+        id: isOwn(s.id) || isOriginal(s) ? s.id : draftId(s),
+        name: s.name, locked: s.locked, color: colorOf(s), users: graph.links.filter((l) => l.schemeId === s.id).length
+      }))
+    })),
+    onSelect: (id) => { editing = id; showEditor(); },
+    onNew: () => createScheme(),
+    onChange: (changed) => {
+      const source = graph.schemes.find((s) => drafts.get(s.id) === changed.id);
+      if (source) adopt(source, changed);
+      else storeScheme(changed);
+      rebuild();
+    },
+    onCopy: copyAndEdit,
+    onDelete: (gone) => {
+      ownSchemes = ownSchemes.filter((s) => s.id !== gone.id);
+      app.deleteScheme(gone.id);
+      rebuild();
+      editing = null;
+      showEditor();
+    },
+    onBack: () => app.onClose()
+  });
+}
+
+function storeScheme(scheme) {
+  const index = ownSchemes.findIndex((s) => s.id === scheme.id);
+  ownSchemes = index < 0 ? [...ownSchemes, scheme] : ownSchemes.with(index, scheme);
+  app.saveScheme(scheme);
+}
+
+// Makes a worked-out scheme one of the person's own, in the same place, for the same exercises. The program itself
+// stays as it is.
+function adopt(source, scheme = copyScheme(source, draftId(source), source.name)) {
+  const own = { ...scheme, from: source.id };
+  drafts.delete(source.id);
+  storeScheme(own);
+  const links = { ...profile.links };
+  graph.links.filter((l) => l.schemeId === source.id).forEach((l) => { links[l.exerciseId] = { schemeId: own.id }; });
+  storeLinks(links);
+  if (colors.schemes[source.id]) {
+    colors.schemes[own.id] = colors.schemes[source.id];
+    app.saveColors(colors);
+  }
+  if (profile.boardLayout && graph.positions[source.id]) layoutChanged({ ...profile.boardLayout, [own.id]: graph.positions[source.id] });
+  return own;
+}
+
+function storeLinks(links) {
+  profile.links = links;
+  app.saveLinks(profileId, links);
+}
+
+// Connects exercises to a scheme, in this profile only. null: back to what the program gives.
+function connect(exerciseIds, schemeId) {
+  const given = analyzeProfile(profile, app.program).links;
+  const isGiven = (id, to) => given.find((l) => l.exerciseId === id)?.schemeId === to;
+  let target = schemeId;
+  if (target && !isOwn(target) && !exerciseIds.every((id) => isGiven(id, target))) {
+    const scheme = graph.schemes.find((s) => s.id === target);
+    if (scheme && !isOriginal(scheme)) target = adopt(scheme).id;
+  }
+  const links = { ...profile.links };
+  exerciseIds.forEach((id) => {
+    if (!target || isGiven(id, target)) delete links[id];
+    else links[id] = { schemeId: target };
+  });
+  storeLinks(links);
+  refresh();
+}
+
+function toggleLock(scheme) {
+  if (isOwn(scheme.id)) storeScheme({ ...scheme, locked: !scheme.locked });
+  else {
+    const own = adopt(scheme, { ...copyScheme(scheme, draftId(scheme), scheme.name), locked: true });
+    if (selected === scheme.id) { selected = own.id; chosen = new Set([own.id]); }
+  }
+  refresh();
+}
 
 function copyAndEdit(scheme) {
   const copy = copyScheme(scheme, crypto.randomUUID(), freeName(`${scheme.name.replace(/ \(copy( \d+)?\)$/, '')} (copy)`));
-  ownSchemes = [...ownSchemes, copy];
-  app.saveScheme(copy);
-  const alreadyEditing = !!editing;
-  editing = copy;
-  if (alreadyEditing) showPage('scheme');
-  else app.openPage('scheme');
+  storeScheme(copy);
+  rebuild();
+  showInEditor(copy.id);
 }
 
-function createScheme() {
+// at: where on the board to put its card.
+function createScheme(at = null) {
   const scheme = newScheme(crypto.randomUUID(), freeName('New progression'));
-  ownSchemes = [...ownSchemes, scheme];
-  app.saveScheme(scheme);
-  edit(scheme);
+  storeScheme(scheme);
+  if (at) layoutChanged({ ...profile.boardLayout, ...graph.positions, [scheme.id]: at });
+  rebuild();
+  showInEditor(scheme.id);
+}
+
+function showInEditor(id) {
+  if (page !== 'scheme') { openProgressions(id); return; }
+  editing = id;
+  showEditor();
 }
 
 function freeName(name) {
-  const taken = new Set([...ownSchemes, ...graph.schemes].map((s) => s.name));
+  const taken = new Set(allSchemes().map((s) => s.name));
   let n = 1;
   let result = name;
   while (taken.has(result)) result = name.endsWith(')') ? name.replace(/\)$/, ` ${++n})`) : `${name} ${++n}`;
@@ -155,15 +272,18 @@ async function load(id) {
   const mine = ++loads;
   profileId = id;
   profile = null;
-  selected = null;
+  drafts = new Map();
+  stopConnecting();
+  clearSelection();
   setMessage('Loading…');
   let data = null;
   try {
-    const [loaded, schemes, chosen] = await Promise.all([app.loadProfile(id), ownSchemes ?? app.listSchemes(), colors ?? app.loadColors()]);
+    const [loaded, schemes, picked, written] = await Promise.all([app.loadProfile(id), ownSchemes ?? app.listSchemes(), colors ?? app.loadColors(), notes ?? app.loadNotes()]);
     if (mine !== loads) return;
     data = loaded;
     ownSchemes = schemes;
-    colors = { groups: { ...chosen.groups }, schemes: { ...chosen.schemes } };
+    colors = { groups: { ...picked.groups }, schemes: { ...picked.schemes } };
+    notes = written;
   } catch (e) {
     console.warn('Could not load the profile for the board', e);
   }
@@ -182,20 +302,28 @@ async function load(id) {
 
 // Builds the cards again, after a profile was loaded or a scheme changed.
 function refresh() {
-  graph = buildGraph(profile, app.program, { everything: showAll, ownSchemes, saved: profile.boardLayout });
+  rebuild();
   draw();
+}
+
+function rebuild() {
+  graph = buildGraph(profile, app.program, { everything: showAll, ownSchemes, saved: profile.boardLayout });
 }
 
 // Every exercise and scheme the profile uses, and the person's own schemes. With everything on, also the originals it
 // doesn't use. saved: the positions of cards that have been moved.
 export function buildGraph(profile, program, { everything = false, ownSchemes = [], saved = null } = {}) {
   const original = originalLibrary(program);
-  const found = analyzeProfile(profile, program);
+  const given = analyzeProfile(profile, program);
+  const found = applyChoices(given, profile.links, [...ownSchemes, ...original.schemes]);
+  // An edited scheme takes the place of the worked-out one it started as.
+  const inPlace = given.schemes.flatMap((s) => [...found.schemes.filter((x) => x.id === s.id), ...ownSchemes.filter((x) => x.from === s.id)]);
+  const own = [...inPlace, ...ownSchemes.filter((s) => !inPlace.includes(s))];
   const usedExercises = new Set(found.links.map((l) => l.exerciseId));
   const usedSchemes = new Set(found.links.map((l) => l.schemeId));
   const keep = (used) => (item) => everything || used.has(item.id);
   const exercises = [...found.exercises, ...original.exercises.filter(keep(usedExercises))].map((e) => ({ ...e, unused: !usedExercises.has(e.id) }));
-  const schemes = [...found.schemes, ...ownSchemes, ...original.schemes.filter(keep(usedSchemes))].map((s) => ({ ...s, unused: !usedSchemes.has(s.id) }));
+  const schemes = [...own, ...original.schemes.filter(keep(usedSchemes))].map((s) => ({ ...s, unused: !usedSchemes.has(s.id) }));
   const arranged = layout(exercises, schemes, found.links, original.links);
   return {
     exercises, schemes, links: found.links, blocks: arranged.blocks,
@@ -327,7 +455,7 @@ function build() {
       <label class="board-field board-field-search"><span class="board-sr">Search</span><input id="board-search" type="search" placeholder="Search exercises and schemes" autocomplete="off" /></label>
       <label class="board-check"><input id="board-all" type="checkbox" /> Show unused originals</label>
       <div class="board-tools">
-        <button class="btn btn-primary" data-tool="new">New progression</button>
+        <button class="btn btn-primary" data-tool="progressions">Progressions</button>
         <button class="btn btn-secondary" data-tool="organize" title="Line the cards up in the nearest rows and columns">Organize</button>
         <button class="btn btn-secondary" data-tool="reset" title="Put every card back in its automatic place">Reset layout</button>
       </div>
@@ -341,6 +469,8 @@ function build() {
     <div class="board-body">
       <div id="board-canvas" class="board-canvas"><div id="board-world" class="board-world"></div></div>
       <button id="board-legend" class="board-legend" title="Change the colours"></button>
+      <p id="board-hint" class="board-hint"></p>
+      <div id="board-menu" class="board-menu hidden" role="menu"></div>
       <p id="board-message" class="board-message hidden" role="status"></p>
       <aside id="board-panel" class="board-panel hidden" aria-label="Details"></aside>
     </div>`;
@@ -353,8 +483,8 @@ function build() {
   on('.board-tools', 'click', (e) => {
     const { tool } = e.target.dataset;
     if (!tool || !graph) return;
-    if (tool === 'new') createScheme();
-    if (tool === 'organize') { graph.positions = organize(graph.positions, graph.schemes); layoutChanged(); draw(); fit(); }
+    if (tool === 'progressions') openProgressions();
+    if (tool === 'organize') organizeAll();
     if (tool === 'reset' && confirm('Put every card back in its automatic place?')) {
       profile.boardLayout = null;
       layoutChanged(null);
@@ -375,12 +505,42 @@ function build() {
     if (go) { select(go.dataset.go); centreOn([go.dataset.go]); }
     if (e.target.closest('[data-close]')) select(null);
     const scheme = graph?.schemes.find((s) => s.id === selected);
-    if (e.target.closest('[data-edit]')) edit(ownSchemes.find((s) => s.id === selected));
+    if (e.target.closest('[data-edit]')) openProgressions(selected);
     if (e.target.closest('[data-copy]')) copyAndEdit(scheme);
+    if (e.target.closest('[data-lock]')) toggleLock(scheme);
     const swatch = e.target.closest('[data-color]');
     if (swatch) setColor(swatch.closest('[data-color-for]').dataset.colorFor, swatch.dataset.color);
   });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && selected && !editing && !root.classList.contains('hidden')) select(null); });
+  on('#board-panel', 'change', (e) => {
+    if (e.target.matches('[data-progression]')) connect([selected], e.target.value || null);
+    const exercise = graph?.exercises.find((x) => x.id === e.target.dataset.note);
+    if (exercise) {
+      notes[exercise.id] = e.target.value.trim();
+      app.saveNote(exercise, notes[exercise.id]);
+    }
+  });
+  on('#board-menu', 'click', (e) => {
+    const index = e.target.closest('[data-item]')?.dataset.item;
+    if (index === undefined) return;
+    const { run } = menuItems[index];
+    closeMenu();
+    run();
+  });
+  on('#board-menu', 'keydown', (e) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const items = [...e.currentTarget.children];
+    items.at((items.indexOf(document.activeElement) + step) % items.length).focus();
+  });
+  document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#board-menu')) closeMenu(); }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || page !== 'board') return;
+    if (menuItems) closeMenu();
+    else if (connecting) stopConnecting();
+    else select(null);
+  });
+  window.addEventListener('pagehide', remember);
   wireCanvas(root.querySelector('#board-canvas'));
 }
 
@@ -425,7 +585,7 @@ function weekBars(scheme) {
 
 function weeksText(s) {
   const n = s.weeks.length;
-  return `${n} ${n === 1 ? 'week' : 'weeks'}${blockWeeks(s).some((w) => w.repeats) ? ', repeats' : ''}${s.test ? ' + test' : ''}`;
+  return `${n} ${n === 1 ? 'week' : 'weeks'}${blockWeeks(s).some((w) => w.repeats) ? ', repeats' : ''}${testGroup(s) ? ', max test' : ''}`;
 }
 
 function cardHtml(item, type) {
@@ -468,7 +628,8 @@ function draw() {
   world.innerHTML = `
     <svg class="board-arrows" width="1" height="1" aria-hidden="true">
       <defs><marker id="board-arrowhead" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs>
-      ${graph.links.map((l) => `<path class="board-arrow" data-from="${esc(l.exerciseId)}" data-to="${esc(l.schemeId)}" d="${arrowPath(l)}" marker-end="url(#board-arrowhead)"/>`).join('')}
+      ${graph.links.map((l) => `<path class="board-arrow-grip" data-from="${esc(l.exerciseId)}" data-to="${esc(l.schemeId)}" d="${arrowPath(l)}"><title>Drag to another progression</title></path><path class="board-arrow" data-from="${esc(l.exerciseId)}" data-to="${esc(l.schemeId)}" d="${arrowPath(l)}" marker-end="url(#board-arrowhead)"/>`).join('')}
+      <g id="board-drafts"></g>
     </svg>
     ${graph.blocks.map((b) => {
       const { x, y } = graph.positions[`block:${b.id}`];
@@ -477,6 +638,8 @@ function draw() {
     ${graph.exercises.map((e) => cardHtml(e, 'exercise')).join('')}
     ${graph.schemes.map((s) => cardHtml(s, 'scheme')).join('')}`;
   root.querySelector('#board-legend').innerHTML = BLOCKS.map((b) => `<span><i style="background:${COLORS[groupColor(b.id)]}"></i>${b.title}</span>`).join('');
+  chosen = new Set([...chosen].filter((id) => graph.positions[id]));
+  showHint();
   applyEmphasis();
   drawPanel();
 }
@@ -485,14 +648,14 @@ function draw() {
 function applyEmphasis() {
   if (!graph) return;
   const matches = matchingIds();
-  const near = selected && selected !== 'colors' && new Set([selected, ...graph.links.flatMap((l) => (l.exerciseId === selected ? [l.schemeId] : l.schemeId === selected ? [l.exerciseId] : []))]);
+  const near = graph.positions[selected] && new Set([selected, ...graph.links.flatMap((l) => (l.exerciseId === selected ? [l.schemeId] : l.schemeId === selected ? [l.exerciseId] : []))]);
   const strong = matches || near;
   root.querySelectorAll('.board-card').forEach((el) => {
     const { id } = el.dataset;
-    el.classList.toggle('is-selected', id === selected);
+    el.classList.toggle('is-selected', chosen.has(id));
     el.classList.toggle('is-dim', !!strong && !strong.has(id));
   });
-  root.querySelectorAll('.board-arrow').forEach((el) => {
+  root.querySelectorAll('.board-arrow[data-from]').forEach((el) => {
     const { from, to } = el.dataset;
     const mine = !matches && !!selected && (from === selected || to === selected);
     el.classList.toggle('is-strong', mine);
@@ -518,14 +681,139 @@ function centreOnMatches() {
   if (ids?.size) centreOn([...ids]);
 }
 
+// Selects one card and shows its details, or nothing.
 function select(id) {
   selected = id;
+  chosen = new Set(graph?.positions[id] ? [id] : []);
   applyEmphasis();
   drawPanel();
 }
 
+// Selects several cards. Details are for one at a time.
+function selectMany(ids) {
+  if (ids.length === 1) { select(ids[0]); return; }
+  selected = null;
+  chosen = new Set(ids);
+  applyEmphasis();
+  drawPanel();
+}
+
+// A note still being written counts as written.
+function leaveNote() {
+  if (document.activeElement?.matches('[data-note]')) document.activeElement.blur();
+}
+
+function clearSelection() {
+  selected = null;
+  chosen = new Set();
+}
+
+function organizeAll() {
+  graph.positions = organize(graph.positions, graph.schemes);
+  layoutChanged();
+  draw();
+  fit();
+}
+
+function showHint() {
+  root.querySelector('#board-hint').textContent = connecting
+    ? 'Click the progression to connect to. Esc cancels.'
+    : 'Drag to select. Hold Space, or use the middle mouse button, to move around.';
+}
+
+// ========== RIGHT-CLICK MENU ==========
+let menuItems = null;
+function openMenu(x, y, items) {
+  const menu = root.querySelector('#board-menu');
+  menuItems = items.filter(Boolean);
+  menu.innerHTML = menuItems.map((item, i) => `<button role="menuitem" data-item="${i}">${esc(item.label)}</button>`).join('');
+  menu.classList.remove('hidden');
+  const area = root.querySelector('.board-body').getBoundingClientRect();
+  menu.style.left = `${Math.min(x - area.left, area.width - menu.offsetWidth - 8)}px`;
+  menu.style.top = `${Math.min(y - area.top, area.height - menu.offsetHeight - 8)}px`;
+  menu.firstElementChild.focus({ preventScroll: true });
+}
+
+function closeMenu() {
+  if (!menuItems) return;
+  menuItems = null;
+  root.querySelector('#board-menu').classList.add('hidden');
+}
+
+function menuFor(id, point) {
+  if (!id) {
+    return [
+      { label: 'New progression', run: () => createScheme({ x: point.x, y: point.y }) },
+      { label: 'Organize', run: organizeAll },
+      { label: 'Show everything', run: fit }
+    ];
+  }
+  const scheme = graph.schemes.find((s) => s.id === id);
+  if (scheme) {
+    const original = isOriginal(scheme);
+    return [
+      { label: original || scheme.locked ? 'Open' : 'Edit', run: () => openProgressions(id) },
+      { label: 'Copy and edit', run: () => copyAndEdit(scheme) },
+      !original && { label: scheme.locked ? 'Unlock' : 'Lock', run: () => toggleLock(scheme) }
+    ];
+  }
+  const ids = exercisesAmong(chosen.has(id) ? [...chosen] : [id]);
+  const several = ids.length > 1;
+  return [
+    { label: several ? `Connect ${ids.length} exercises to another progression` : 'Connect to another progression', run: () => startConnecting(ids, true) },
+    ids.some((x) => graph.links.find((l) => l.exerciseId === x)?.chosen) && { label: "Back to the program's progression", run: () => connect(ids, null) },
+    !several && schemeOf(id) && { label: 'Open its progression', run: () => openProgressions(schemeOf(id).id) },
+    !several && { label: 'Edit note', run: () => { select(id); root.querySelector('[data-note]').focus(); } }
+  ];
+}
+
+// ========== CONNECTING ==========
+const exercisesAmong = (ids) => ids.filter((id) => graph.links.some((l) => l.exerciseId === id));
+
+// The exercises' arrows follow the mouse. sticky: until a click, instead of until the mouse button is released.
+function startConnecting(ids, sticky) {
+  connecting = { ids, sticky };
+  root.querySelector('#board-canvas').classList.add('is-connecting');
+  root.querySelectorAll('.board-arrow').forEach((el) => el.classList.toggle('is-held', ids.includes(el.dataset.from)));
+  showHint();
+}
+
+function stopConnecting() {
+  if (!connecting) return;
+  connecting = null;
+  root.querySelector('#board-canvas').classList.remove('is-connecting');
+  root.querySelectorAll('.is-held, .is-target').forEach((el) => el.classList.remove('is-held', 'is-target'));
+  const group = root.querySelector('#board-drafts');
+  if (group) group.innerHTML = '';
+  showHint();
+}
+
+const schemeAt = (e) => document.elementFromPoint(e.clientX, e.clientY)?.closest('.board-card-scheme') ?? null;
+
+function drawConnecting(e, point) {
+  const target = schemeAt(e);
+  root.querySelectorAll('.is-target').forEach((el) => el.classList.remove('is-target'));
+  target?.classList.add('is-target');
+  root.querySelector('#board-drafts').innerHTML = connecting.ids.map((id) => {
+    const a = graph.positions[id];
+    const right = point.x > a.x + CARD_W / 2;
+    const x1 = right ? a.x + CARD_W : a.x;
+    const y1 = a.y + CARD_H.exercise / 2;
+    const bend = Math.max(30, Math.abs(point.x - x1) / 2) * (right ? 1 : -1);
+    return `<path class="board-arrow is-strong" d="M${x1} ${y1} C${x1 + bend} ${y1} ${point.x - bend} ${point.y} ${point.x} ${point.y}" marker-end="url(#board-arrowhead)"/>`;
+  }).join('');
+}
+
+function finishConnecting(e) {
+  const { ids } = connecting;
+  const target = schemeAt(e)?.dataset.id;
+  stopConnecting();
+  if (target) connect(ids, target);
+}
+
 // ========== DETAILS ==========
 function drawPanel() {
+  leaveNote();
   const panel = root.querySelector('#board-panel');
   const exercise = selected && graph?.exercises.find((e) => e.id === selected);
   const scheme = selected && graph?.schemes.find((s) => s.id === selected);
@@ -553,32 +841,40 @@ const colorSettings = () => `
   <p class="board-panel-note">An exercise has the colour of the progression it follows. One progression can also have its own colour: click its card.</p>
   ${BLOCKS.map((b) => `<h3>${b.title}</h3>${swatches(`groups/${b.id}`, groupColor(b.id))}`).join('')}`;
 
-const goLink = (item) => `<button class="board-go" data-go="${esc(item.id)}">${esc(item.name)}</button>`;
+const goLink = (item, label = item.name) => `<button class="board-go" data-go="${esc(item.id)}">${esc(label)}</button>`;
 
 function exerciseDetails(e) {
   const link = graph.links.find((l) => l.exerciseId === e.id);
   const scheme = link && graph.schemes.find((s) => s.id === link.schemeId);
+  const options = (list) => list.map((s) => `<option value="${esc(s.id)}" ${s.id === link?.schemeId ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
   return `
-    <h3>Progresses by</h3>
-    ${scheme ? goLink(scheme) : '<p>Not used in this profile.</p>'}
+    <h3>Progression in this profile</h3>
+    ${scheme ? `<select class="board-select" data-progression aria-label="Progression">
+        ${link.chosen ? "<option value=\"\">Back to the program's progression</option>" : ''}
+        ${BLOCKS.map((b) => `<optgroup label="${b.title}">${options(allSchemes().filter((s) => s.category === b.id))}</optgroup>`).join('')}</select>
+      ${goLink(scheme, 'Show it on the board')}` : '<p>Not used in this profile.</p>'}
+    <h3><label for="board-note">Note</label></h3>
+    <textarea id="board-note" class="board-textarea" data-note="${esc(e.id)}" rows="5" maxlength="4000" placeholder="Setup, cues, anything to remember">${esc(notes?.[e.id] ?? e.instructions)}</textarea>
+    <p class="board-panel-note">The same in every profile with this exercise.</p>
     ${scheme ? `<h3>Weeks</h3>${weekTable(scheme, link)}` : ''}
-    ${link?.plannedBasis === 'displayed' ? '<p class="board-panel-note">These are weights read off the machine, not the real weight.</p>' : ''}
-    ${e.instructions ? `<h3>Instructions</h3><p>${esc(e.instructions)}</p>` : ''}
+    ${link?.plannedBasis === 'displayed' && Object.keys(link.planned).length ? '<p class="board-panel-note">These are weights read off the machine, not the real weight.</p>' : ''}
     <h3>Logging</h3><p>${e.sides === 'each' ? 'Left and right arm separately' : 'One value for each set'}</p>`;
 }
 
 function schemeDetails(s) {
   const users = graph.links.filter((l) => l.schemeId === s.id).map((l) => graph.exercises.find((e) => e.id === l.exerciseId));
-  const own = isEditable(s);
+  const own = !isOriginal(s);
   return `
     <div class="board-actions">
       ${own ? `<button class="btn btn-primary" data-edit>${s.locked ? 'Open' : 'Edit'}</button>` : ''}
       <button class="btn ${own ? 'btn-secondary' : 'btn-primary'}" data-copy>Copy and edit</button>
+      ${own ? `<button class="btn btn-secondary" data-lock>${s.locked ? 'Unlock' : 'Lock'}</button>` : ''}
     </div>
     <h3>Method</h3><p>${METHODS[s.method]}</p>
     ${s.rules ? `<p>${ruleText(s.rules)}</p>` : ''}
+    ${s.note ? `<p class="board-text">${esc(s.note)}</p>` : ''}
     <h3>Used by</h3>
-    ${users.length ? users.map(goLink).join('') : '<p>No exercise in this profile.</p>'}
+    ${users.length ? users.map((u) => goLink(u)).join('') : '<p>No exercise in this profile.</p>'}
     <h3>Colour</h3>${swatches(`schemes/${s.id}`, colors?.schemes[s.id], colors?.schemes[s.id] ? 'Use the group colour' : '')}
     <h3>Weeks</h3>${weekTable(s)}`;
 }
@@ -598,7 +894,8 @@ function weekTable(scheme, link = null) {
         <td>${day}${kind}${esc(describeGroup(g, link?.repOverrides[key] ?? g.reps))}</td>
         ${withKg ? `<td class="board-kg">${link.planned[key] != null ? `${link.planned[key]} kg` : ''}</td>` : ''}</tr>`;
     }));
-    return `<tbody>${lines.join('')}</tbody>`;
+    const remarks = w.sessions.filter((s) => s.note).map((s) => `<tr><td></td><td colspan="2" class="board-text">${esc(s.note)}</td></tr>`);
+    return `<tbody>${lines.join('')}${remarks.join('')}</tbody>`;
   });
   return `<table class="board-weeks"><thead><tr><th>Week</th><th>Sets</th>${withKg ? '<th class="board-kg">Planned</th>' : ''}</tr></thead>${rows.join('')}</table>`;
 }
@@ -668,7 +965,7 @@ function moveTo(id, x, y) {
 }
 
 function redrawArrows(ids) {
-  root.querySelectorAll('.board-arrow').forEach((el) => {
+  root.querySelectorAll('.board-arrow[data-from], .board-arrow-grip').forEach((el) => {
     const { from, to } = el.dataset;
     if (ids.includes(from) || ids.includes(to)) el.setAttribute('d', arrowPath({ exerciseId: from, schemeId: to }));
   });
@@ -690,42 +987,115 @@ function saveLayoutNow() {
   unsavedLayout = null;
 }
 
+// Left button: drag a card, an arrow, or a box around cards. Middle button, or Space held down: move the view. A finger
+// on the background moves the view too.
 function wireCanvas(canvas) {
-  let drag = null;
+  let drag = null;       // { kind: 'cards' | 'arrow' | 'box' | 'pan', ... }
+  let spaceDown = false;
+  const pointOf = (e) => {
+    const box = canvas.getBoundingClientRect();
+    return { x: (e.clientX - box.left - view.x) / view.zoom, y: (e.clientY - box.top - view.y) / view.zoom };
+  };
+  canvas.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); }); // no scroll mode or paste
+  const box = document.createElement('div');
+  box.className = 'board-box hidden';
+  canvas.appendChild(box);
+
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || !graph) return;
-    const id = e.target.closest('[data-id]')?.dataset.id;
-    const ids = id ? idsMovedWith(id) : [];
-    drag = { pointer: e.pointerId, startX: e.clientX, startY: e.clientY, view: { ...view }, ids, from: ids.map((i) => graph.positions[i]), moved: false };
+    if (!graph || e.button > 1) return;
+    const base = { pointer: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false };
+    const id = e.target.closest('.board-world [data-id]')?.dataset.id;
+    const arrow = e.target.closest('.board-arrow-grip');
+    if (e.button === 1 || spaceDown || (e.pointerType === 'touch' && !id && !arrow)) {
+      e.preventDefault();
+      drag = { ...base, kind: 'pan', view: { ...view } };
+    } else if (connecting) {
+      drag = { ...base, kind: 'click' };
+    } else if (arrow) {
+      drag = { ...base, kind: 'arrow', exercise: arrow.dataset.from };
+    } else if (id) {
+      const ids = chosen.has(id) ? [...new Set([...chosen].flatMap(idsMovedWith))] : idsMovedWith(id);
+      drag = { ...base, kind: 'cards', ids, from: ids.map((i) => graph.positions[i]) };
+    } else {
+      drag = { ...base, kind: 'box', point: pointOf(e), keep: e.shiftKey || e.ctrlKey || e.metaKey ? [...chosen] : [] };
+    }
   });
+
   canvas.addEventListener('pointermove', (e) => {
-    if (!drag || e.pointerId !== drag.pointer) return;
+    if (connecting && graph) drawConnecting(e, pointOf(e));
+    if (!drag || e.pointerId !== drag.pointer || drag.kind === 'click') return;
     const dx = e.clientX - drag.startX;
     const dy = e.clientY - drag.startY;
     if (!drag.moved) {
       if (Math.hypot(dx, dy) < 4) return;
       drag.moved = true;
       canvas.setPointerCapture(drag.pointer);
-      canvas.classList.add(drag.ids.length ? 'is-moving' : 'is-panning');
+      canvas.classList.toggle('is-panning', drag.kind === 'pan' || drag.kind === 'cards');
+      if (drag.kind === 'arrow') startConnecting(chosen.has(drag.exercise) ? exercisesAmong([...chosen]) : [drag.exercise], false);
     }
-    if (drag.ids.length) {
+    if (drag.kind === 'cards') {
       drag.ids.forEach((id, i) => moveTo(id, drag.from[i].x + dx / view.zoom, drag.from[i].y + dy / view.zoom));
       redrawArrows(drag.ids);
-    } else {
+    } else if (drag.kind === 'pan') {
       view = { ...view, x: drag.view.x + dx, y: drag.view.y + dy };
       applyView();
+    } else if (drag.kind === 'box') {
+      const p = pointOf(e);
+      const area = { x: Math.min(p.x, drag.point.x), y: Math.min(p.y, drag.point.y), w: Math.abs(p.x - drag.point.x), h: Math.abs(p.y - drag.point.y) };
+      Object.assign(box.style, { left: `${area.x * view.zoom + view.x}px`, top: `${area.y * view.zoom + view.y}px`, width: `${area.w * view.zoom}px`, height: `${area.h * view.zoom}px` });
+      box.classList.remove('hidden');
+      const inside = boxesOf(graph.positions, graph.schemes).filter((b) => b.cols === 1 && b.x < area.x + area.w && area.x < b.x + b.w && b.y < area.y + area.h && area.y < b.y + b.h);
+      chosen = new Set([...drag.keep, ...inside.map((b) => b.id)]);
+      selected = null;
+      applyEmphasis();
     }
   });
-  const end = () => {
-    canvas.classList.remove('is-panning', 'is-moving');
-    if (drag?.moved && drag.ids.length) layoutChanged();
+
+  const end = (e) => {
+    canvas.classList.remove('is-panning');
+    box.classList.add('hidden');
+    if (drag?.moved && e.type === 'pointerup') {
+      if (drag.kind === 'cards') layoutChanged();
+      if (drag.kind === 'box') selectMany([...chosen]);
+      if (drag.kind === 'arrow' && connecting) finishConnecting(e);
+    } else if (drag?.moved) {
+      if (drag.kind === 'cards') layoutChanged();
+      stopConnecting();
+    }
     setTimeout(() => { drag = null; }); // after the click that follows, which must know this was a drag
   };
   canvas.addEventListener('pointerup', end);
   canvas.addEventListener('pointercancel', end);
   canvas.addEventListener('click', (e) => {
-    if (drag?.moved) return;
-    select(e.target.closest('.board-card')?.dataset.id ?? null);
+    if (drag?.moved || !graph) return;
+    if (connecting) { finishConnecting(e); return; }
+    const id = e.target.closest('.board-card')?.dataset.id ?? e.target.closest('.board-arrow-grip')?.dataset.from ?? null;
+    if (id && (e.shiftKey || e.ctrlKey || e.metaKey)) selectMany(chosen.has(id) ? [...chosen].filter((x) => x !== id) : [...chosen, id]);
+    else select(id);
+  });
+  canvas.addEventListener('contextmenu', (e) => {
+    if (!graph) return;
+    e.preventDefault();
+    stopConnecting();
+    const id = e.target.closest('.board-card')?.dataset.id ?? e.target.closest('.board-arrow-grip')?.dataset.from ?? null;
+    if (id && !chosen.has(id)) select(id);
+    // Opened from the keyboard, it has no position of its own.
+    const at = e.clientX || e.clientY ? e : { clientX: e.target.getBoundingClientRect().left + 20, clientY: e.target.getBoundingClientRect().bottom };
+    openMenu(at.clientX, at.clientY, menuFor(id, pointOf(at)));
+  });
+  // With the mouse over the board, Space is for moving it, even if a button was just clicked.
+  const holdsSpace = (e) => e.code === 'Space' && page === 'board' && canvas.matches(':hover') && !document.activeElement.matches('input, textarea, select');
+  document.addEventListener('keydown', (e) => {
+    if (!holdsSpace(e)) return;
+    e.preventDefault();
+    spaceDown = true;
+    canvas.classList.add('can-pan');
+  });
+  document.addEventListener('keyup', (e) => {
+    if (e.code !== 'Space') return;
+    if (spaceDown) e.preventDefault();
+    spaceDown = false;
+    canvas.classList.remove('can-pan');
   });
   // Arrow keys move the card that has focus.
   canvas.addEventListener('keydown', (e) => {

@@ -4,9 +4,10 @@
 // exercise: { id, name, category, instructions, sides: 'both' | 'each' }
 // scheme:   { id, name, category, method, rules, weeks: [{ week, sessions: [{ day, groups: [group] }] }] }
 //   A session is one training day. A group is a number of equal sets:
-//   { kind: 'top' | 'backoff' | 'work', sets, reps: { min, max }, totalReps, hold, rpe, rpeOpen, percent }
-//   Own schemes also have: locked, repeat (start over until the block is full), test (a max test in week 9, or null)
-//   and color. In a group, targetKg is the real weight, never a machine's stack.
+//   { kind: 'top' | 'backoff' | 'work' | 'test', sets, reps: { min, max }, totalReps, hold, rpe, rpeOpen, percent }
+//   Own schemes also have: locked, repeat (start over until the block is full) and note, and from: the worked-out scheme it
+//   started as. A session can have a note too.
+//   In a group, targetKg is the real weight, never a machine's stack.
 // link:     { exerciseId, schemeId, repOverrides, planned, plannedBasis }
 //   repOverrides and planned are keyed "week-session-group" (session and group counted from 0).
 
@@ -89,6 +90,8 @@ function collectExercises(weekNumbers, days) {
 // A single set followed by more sets on the same day is a top set with back-offs (how the original program does it).
 // Two singles ("2 x 1 @ RPE 8") count as well.
 function markTopSet({ groups }) {
+  // One rep at RPE 9.5 or more is a test of the day's max.
+  groups.filter((g) => g.kind === 'work' && g.sets === 1 && g.reps?.max === 1 && g.rpe >= 9.5).forEach((g) => { g.kind = 'test'; });
   if (groups.length < 2 || groups.some((g) => g.kind !== 'work')) return;
   const [first, ...rest] = groups;
   if (first.sets > 2 || (first.sets === 2 && first.reps?.max !== 1)) return;
@@ -241,6 +244,30 @@ function differentReps(base, weeks) {
   return overrides;
 }
 
+// ========== A PROFILE'S OWN CHOICES ==========
+// stored: the profile's links field, { exerciseId: { schemeId } }, for exercises the person connected to another scheme
+// than the one their program gives. An own scheme that started as a worked-out one has that one's id in "from". With it,
+// the exercise's own rep ranges and planned weights still count, in the weeks that kept their shape.
+// A scheme that no longer exists is ignored, which takes the exercise back to what its program gives.
+export function applyChoices(found, stored, available) {
+  const links = found.links.map((link) => {
+    const choice = stored?.[link.exerciseId];
+    const scheme = choice && available.find((s) => s.id === choice.schemeId);
+    if (!scheme) return link;
+    const changed = { exerciseId: link.exerciseId, schemeId: scheme.id, repOverrides: {}, planned: {}, plannedBasis: null, chosen: true };
+    const source = scheme.from === link.schemeId && found.schemes.find((s) => s.id === scheme.from);
+    if (!source) return changed;
+    const shape = (s, week) => signature(s.weeks.filter((w) => w.week === week), { withReps: false });
+    const keep = (values) => Object.fromEntries(Object.entries(values).filter(([key]) => {
+      const week = Number(key.split('-')[0]);
+      return shape(source, week) === shape(scheme, week);
+    }));
+    return { ...changed, repOverrides: keep(link.repOverrides), planned: keep(link.planned), plannedBasis: link.plannedBasis };
+  });
+  const used = new Set(links.map((l) => l.schemeId));
+  return { exercises: found.exercises, schemes: found.schemes.filter((s) => used.has(s.id) || !available.some((a) => a.from === s.id)), links };
+}
+
 // A group as a person would write it: "3×6-8 + 10 s hold @ RPE 8".
 export function describeGroup(g, reps = g.reps) {
   const range = reps ? (reps.min === reps.max ? `${reps.min}` : `${reps.min}-${reps.max}`) : g.repsText || '';
@@ -261,34 +288,39 @@ export const BLOCK_WEEKS = 8;  // what a repeating scheme fills; week 9 is the o
 export const TEST_WEEK = 9;
 
 const newGroup = (kind) => ({ kind, sets: kind === 'top' ? 1 : 3, reps: { min: 8, max: 12 }, totalReps: null, hold: null, rpe: 8, rpeOpen: false, percent: null, targetKg: null });
-export const DEFAULT_TEST = { reps: 1, rpe: 9.5 };
 
 export function newScheme(id, name) {
   return {
-    id, schemaVersion: SCHEMA_VERSION, name, category: 'accessory', method: 'double', color: null,
+    id, schemaVersion: SCHEMA_VERSION, name, category: 'accessory', method: 'double', note: '',
     rules: { ...ARMWRESTLING_RULES, increment: { ...ARMWRESTLING_RULES.increment } },
     weeks: [{ week: 1, sessions: [{ day: 1, groups: [newGroup('work')] }] }],
-    locked: false, repeat: true, test: null
+    locked: false, repeat: true
   };
 }
 
-// An editable copy of any scheme, the originals included. Repeats and the test week carry over.
+// An editable copy of any scheme, the originals included. Repeats and notes carry over.
 export function copyScheme(scheme, id, name) {
   const copy = structuredClone(scheme);
   return {
     id, schemaVersion: SCHEMA_VERSION, name,
     category: copy.category === 'original' ? 'accessory' : copy.category,
-    method: copy.method, color: copy.color ?? null, rules: copy.rules ?? null,
+    method: copy.method, rules: copy.rules ?? null,
     weeks: copy.weeks.map((w) => ({ ...w, sessions: w.sessions.map((s) => ({ ...s, groups: s.groups.map((g) => ({ targetKg: null, ...g })) })) })),
-    locked: false, repeat: !!copy.repeat, test: copy.test ?? null
+    locked: false, repeat: !!copy.repeat, note: copy.note ?? ''
   };
 }
 
-// The block as it will be trained: a repeating scheme starts over until week 8, and the test takes week 9.
-// Weeks that are a repeat say which week they come from.
+// Week 9 stands on its own: it's where the max test goes, and it's never repeated, moved or filled in by accident.
+const bodyWeeks = (scheme) => scheme.weeks.filter((w) => w.week < TEST_WEEK);
+export const lastBodyWeek = (scheme) => bodyWeeks(scheme).at(-1)?.week ?? 0;
+const isTest = (g) => g.kind === 'test';
+export const testGroup = (scheme) => scheme.weeks.find((w) => w.week === TEST_WEEK)?.sessions.flatMap((s) => s.groups).find(isTest) ?? null;
+
+// The block as it will be trained: a repeating scheme starts over until week 8. Weeks that are a repeat say which week
+// they come from.
 export function blockWeeks(scheme) {
   const weeks = scheme.weeks.map((w) => ({ ...w, repeats: null }));
-  const last = Math.max(0, ...weeks.map((w) => w.week));
+  const last = lastBodyWeek(scheme);
   if (scheme.repeat && last > 0) {
     for (let week = last + 1; week <= BLOCK_WEEKS; week++) {
       const from = ((week - 1) % last) + 1;
@@ -296,15 +328,30 @@ export function blockWeeks(scheme) {
       if (source) weeks.push({ ...source, week, repeats: from });
     }
   }
-  if (!scheme.test) return weeks;
-  const group = { ...newGroup('test'), sets: 1, reps: { min: scheme.test.reps, max: scheme.test.reps }, rpe: scheme.test.rpe };
-  return [...weeks.filter((w) => w.week !== TEST_WEEK), { week: TEST_WEEK, repeats: null, test: true, sessions: [{ day: 1, groups: [group] }] }];
+  return weeks.sort((a, b) => a.week - b.week);
+}
+
+// Turning the test on gives week 9 a training day with one max set, next to anything already planned that week.
+// Turning it off takes out the test and leaves the rest of the week.
+export function setTest(scheme, on) {
+  let week = scheme.weeks.find((w) => w.week === TEST_WEEK);
+  if (on) {
+    if (testGroup(scheme)) return;
+    if (!week) scheme.weeks.push(week = { week: TEST_WEEK, sessions: [] });
+    const group = { ...newGroup('test'), sets: 1, reps: { min: 1, max: 1 }, rpe: 9.5, rpeOpen: true };
+    week.sessions.push({ day: (week.sessions.at(-1)?.day ?? 0) + 1, groups: [group] });
+    return;
+  }
+  if (!week) return;
+  week.sessions.forEach((s) => { s.groups = s.groups.filter((g) => !isTest(g)); });
+  week.sessions = week.sessions.filter((s) => s.groups.length);
+  if (!week.sessions.length) scheme.weeks = scheme.weeks.filter((w) => w !== week);
 }
 
 // Adds a week, as a copy of the one before it. Without a number: after the last one. With one: in that gap, for schemes
 // that are only trained some weeks.
-export function addWeek(scheme, week = (scheme.weeks.at(-1)?.week ?? 0) + 1) {
-  const before = scheme.weeks.filter((w) => w.week < week).at(-1) || scheme.weeks[0];
+export function addWeek(scheme, week = lastBodyWeek(scheme) + 1) {
+  const before = scheme.weeks.filter((w) => w.week < week).at(-1) || bodyWeeks(scheme)[0];
   scheme.weeks.push(before ? { ...structuredClone(before), week } : { week, sessions: [{ day: 1, groups: [newGroup('work')] }] });
   scheme.weeks.sort((a, b) => a.week - b.week);
 }
@@ -312,15 +359,15 @@ export function addWeek(scheme, week = (scheme.weeks.at(-1)?.week ?? 0) + 1) {
 export function duplicateWeek(scheme, index) {
   const copy = structuredClone(scheme.weeks[index]);
   copy.week += 1;
-  if (scheme.weeks[index + 1]?.week === copy.week) scheme.weeks.slice(index + 1).forEach((w) => { w.week += 1; });
+  if (scheme.weeks[index + 1]?.week === copy.week) bodyWeeks(scheme).slice(index + 1).forEach((w) => { w.week += 1; });
   scheme.weeks.splice(index + 1, 0, copy);
 }
 
 // The weeks after it move up, unless the scheme skips weeks on purpose: then the others stay where they are.
 export function removeWeek(scheme, index) {
-  const hasGaps = scheme.weeks.some((w, i) => w.week !== i + 1);
-  scheme.weeks.splice(index, 1);
-  if (!hasGaps) scheme.weeks.slice(index).forEach((w) => { w.week -= 1; });
+  const hasGaps = bodyWeeks(scheme).some((w, i) => w.week !== i + 1);
+  const [gone] = scheme.weeks.splice(index, 1);
+  if (!hasGaps && gone.week < TEST_WEEK) bodyWeeks(scheme).slice(index).forEach((w) => { w.week -= 1; });
 }
 
 // A new line copies what's sensible from the line before it: a back-off is lighter than its top set.

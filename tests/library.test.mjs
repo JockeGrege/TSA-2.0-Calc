@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { addGroup, addWeek, analyzeProfile, blockWeeks, copyScheme, describeGroup, duplicateWeek, newScheme, originalLibrary, parseGroup, parseNote, parseNumber, parseRange, parseReps, removeWeek } from '../library.js';
+import { addGroup, addWeek, analyzeProfile, applyChoices, blockWeeks, copyScheme, describeGroup, duplicateWeek, newScheme, originalLibrary, parseGroup, parseNote, parseNumber, parseRange, parseReps, removeWeek, setTest, testGroup } from '../library.js';
 
 const PROGRAM = JSON.parse(readFileSync(new URL('../program_data.json', import.meta.url), 'utf8'));
 const RULE = 'Add 1-2.5 kg when all sets hit top of range; cap RPE 8.5.';
@@ -135,7 +135,7 @@ test('analysing twice gives the same result and leaves the profile alone', () =>
 });
 
 // ---------- Own schemes ----------
-const shape = (scheme) => blockWeeks(scheme).map((w) => (w.test ? 'test' : w.repeats ?? `w${w.week}`));
+const shape = (scheme) => blockWeeks(scheme).map((w) => w.repeats ?? `w${w.week}`);
 
 test('a copy of an original can be edited without touching the original', () => {
   const original = originalLibrary(PROGRAM).schemes.find((s) => s.id === 'tsa-scheme-deadlift');
@@ -152,11 +152,51 @@ test('a short scheme repeats until week 8, and the test takes week 9', () => {
   addWeek(scheme);
   addWeek(scheme);
   assert.deepEqual(shape(scheme), ['w1', 'w2', 'w3', 1, 2, 3, 1, 2]);
-  scheme.test = { reps: 4, rpe: 9.5 };
-  assert.deepEqual(shape(scheme), ['w1', 'w2', 'w3', 1, 2, 3, 1, 2, 'test']);
-  assert.equal(describeGroup(blockWeeks(scheme).at(-1).sessions[0].groups[0]), '1×4 @ RPE 9.5');
+  setTest(scheme, true);
+  assert.deepEqual(shape(scheme), ['w1', 'w2', 'w3', 1, 2, 3, 1, 2, 'w9']);
+  assert.equal(describeGroup(testGroup(scheme)), '1×1 @ RPE 9.5+');
   scheme.repeat = false;
-  assert.deepEqual(shape(scheme), ['w1', 'w2', 'w3', 'test']);
+  assert.deepEqual(shape(scheme), ['w1', 'w2', 'w3', 'w9']);
+  addWeek(scheme);
+  duplicateWeek(scheme, 0);
+  removeWeek(scheme, 1);
+  assert.deepEqual(shape(scheme), ['w1', 'w2', 'w3', 'w4', 'w9']); // the test stays in week 9
+  setTest(scheme, false);
+  assert.deepEqual(shape(scheme), ['w1', 'w2', 'w3', 'w4']);
+});
+
+test('the original max tests in week 9 are recognised, also in a copy', () => {
+  const { schemes } = originalLibrary(PROGRAM);
+  assert.deepEqual(schemes.filter(testGroup).map((s) => s.name), ['TSA Competition Squat', 'TSA Bench Press', 'TSA Deadlift']);
+  const copy = copyScheme(schemes[0], 'mine', 'Squat');
+  assert.ok(testGroup(copy));
+  setTest(copy, false);
+  assert.equal(copy.weeks.at(-1).week, 9); // day 1 of that week, 5×2 at 80%, stays
+  assert.equal(copy.weeks.at(-1).sessions.length, 1);
+});
+
+test('a profile can connect an exercise to another scheme, and losing that scheme falls back to the program', () => {
+  const found = analyzeProfile(armwrestlingBlock(), PROGRAM);
+  const mine = newScheme('mine', 'Squat, double progression');
+  const stored = { 'tsa-ex-competition-squat': { schemeId: 'mine' } };
+  const squat = (result) => result.links.find((l) => l.exerciseId === 'tsa-ex-competition-squat').schemeId;
+  assert.equal(squat(applyChoices(found, stored, [mine])), 'mine');
+  assert.equal(squat(applyChoices(found, stored, [])), 'tsa-scheme-competition-squat');
+  assert.equal(squat(applyChoices(found, null, [mine])), 'tsa-scheme-competition-squat');
+});
+
+test('after editing a worked-out scheme, an exercise keeps its own values in the weeks that kept their shape', () => {
+  const found = analyzeProfile(armwrestlingBlock(), PROGRAM);
+  const from = found.links.find((l) => l.exerciseId === 'ex-aw-rising').schemeId;
+  const edited = { ...copyScheme(found.schemes.find((s) => s.id === from), 'mine', 'Two sets'), from };
+  edited.weeks[1].sessions[0].groups[0].sets = 4;
+  const stored = { 'ex-aw-rising': { schemeId: 'mine' }, 'ex-aw-pronation': { schemeId: 'mine' } };
+  const { links, schemes } = applyChoices(found, stored, [edited]);
+  const rising = links.find((l) => l.exerciseId === 'ex-aw-rising');
+  assert.deepEqual(rising.repOverrides['1-0-0'], { min: 8, max: 12 });
+  assert.equal(rising.repOverrides['2-0-0'], undefined);
+  assert.equal(rising.planned['3-0-0'], 13);
+  assert.ok(!schemes.some((s) => s.id === from)); // replaced by the edited one
 });
 
 test('weeks can be added, duplicated and removed, and keep counting correctly', () => {

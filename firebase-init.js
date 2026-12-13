@@ -345,6 +345,17 @@ async function deleteScheme(uid, schemeId) {
   applyLocally(deleteDoc(schemeDocRef(uid, schemeId)), "the progression's deletion");
 }
 
+// Notes on exercises, the same in every profile: { exerciseId: note }.
+async function loadExerciseNotes(uid) {
+  const snap = await readDocs(collection(db, "users", uid, "exercises"), { allowEmpty: true });
+  return Object.fromEntries(snap.docs.map((d) => [d.id, d.data().note ?? ""]));
+}
+
+async function saveExerciseNote(uid, exerciseId, name, note) {
+  const ref = doc(db, "users", uid, "exercises", exerciseId);
+  applyLocally(setDoc(ref, { name, note, updatedAt: serverTimestamp() }, { merge: true }), "the note");
+}
+
 // Colours chosen on the board: { groups: { original: "red" }, schemes: { "tsa-scheme-deadlift": "blue" } }.
 async function loadBoardColors(uid) {
   const snap = await readDoc(userDocRef(uid));
@@ -464,6 +475,8 @@ window.Firebase = {
   listSchemes,
   saveScheme,
   deleteScheme,
+  loadExerciseNotes,
+  saveExerciseNote,
   loadBoardColors,
   saveBoardColors,
   createFirstProfileIfNeeded

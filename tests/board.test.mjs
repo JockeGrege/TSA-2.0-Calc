@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { buildGraph, organize } from '../board.js';
-import { newScheme, ruleText } from '../library.js';
+import { copyScheme, newScheme, ruleText } from '../library.js';
 
 const PROGRAM = JSON.parse(readFileSync(new URL('../program_data.json', import.meta.url), 'utf8'));
 const aw = (name, reps) => ({ name, sets: '3', reps, intensity: 'RPE 8', type: 'rpe', rpe: 8, lift: null });
@@ -63,4 +63,24 @@ test('originals the profile does not use are only shown on request, marked as un
 
 test('a rule is written out in words', () => {
   assert.equal(ruleText({ increment: { min: 1, max: 2.5 }, maxRpe: 8.5, earnedBy: 'allSets' }), 'Add 1–2.5 kg when all sets reach the top of the rep range. Stay at or below RPE 8.5.');
+});
+
+test('an edited progression takes the place of the worked-out one, and goes back when the exercises do', () => {
+  const before = buildGraph(PROFILE, PROGRAM);
+  const worked = before.links.find((l) => l.exerciseId === 'ex-aw-back-pressure').schemeId;
+  const mine = { ...copyScheme(before.schemes.find((s) => s.id === worked), 'mine', 'Mine'), from: worked };
+  const links = { 'ex-aw-back-pressure': { schemeId: 'mine' }, 'ex-aw-side-pressure': { schemeId: 'mine' } };
+  const after = buildGraph({ ...PROFILE, links }, PROGRAM, { ownSchemes: [mine] });
+  assert.ok(!after.schemes.some((s) => s.id === worked));
+  assert.deepEqual(after.positions.mine, before.positions[worked]);
+  assert.equal(after.schemes.length, before.schemes.length);
+  assert.ok(buildGraph(PROFILE, PROGRAM, { ownSchemes: [mine] }).schemes.some((s) => s.id === worked));
+});
+
+test('a progression stays on the board after its last exercise is connected to another one', () => {
+  const worked = buildGraph(PROFILE, PROGRAM).links.find((l) => l.exerciseId === 'ex-aw-back-pressure').schemeId;
+  const links = { 'ex-aw-back-pressure': { schemeId: 'tsa-scheme-deadlift' }, 'ex-aw-side-pressure': { schemeId: 'tsa-scheme-deadlift' } };
+  const graph = buildGraph({ ...PROFILE, links }, PROGRAM);
+  assert.equal(graph.schemes.find((s) => s.id === worked).unused, true);
+  assert.equal(graph.links.find((l) => l.exerciseId === 'ex-aw-back-pressure').schemeId, 'tsa-scheme-deadlift');
 });

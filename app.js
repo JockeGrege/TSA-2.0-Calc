@@ -1905,21 +1905,57 @@ async function goBoard() {
   navigateTo('board');
 }
 
+// Reloading the page on the board comes back to the board.
+const BOARD_PAGE_KEY = 'anvil-board-page';
+let resumeBoard = false;
+if (!IS_NATIVE) {
+  window.addEventListener('pagehide', () => {
+    try {
+      if (boardOpen) sessionStorage.setItem(BOARD_PAGE_KEY, JSON.stringify({ uid: state.user.uid, view: state.view }));
+      else sessionStorage.removeItem(BOARD_PAGE_KEY);
+    } catch (e) { /* storage unavailable: a reload then starts at Home */ }
+  });
+}
+
+function reopenBoardAfterReload(uid) {
+  let saved = null;
+  try {
+    saved = JSON.parse(sessionStorage.getItem(BOARD_PAGE_KEY));
+    sessionStorage.removeItem(BOARD_PAGE_KEY);
+  } catch (e) { /* nothing to reopen */ }
+  // The browser's history still has the entries from before the reload, so Back works as it did.
+  if (saved?.uid !== uid || !history.state?.tsaNav) return;
+  import('./board.js').then((module) => {
+    if (state.user?.uid !== uid || state.view !== 'home') return;
+    board = module;
+    resumeBoard = true;
+    state.viewHistory = saved.view === 'scheme' ? ['home', 'profiles', 'board'] : ['home', 'profiles'];
+    state.view = saved.view;
+    render();
+  }).catch((e) => console.warn('Could not reopen the board', e));
+}
+
 // Called by render(): the board and its progression editor are pages of their own on top of the app.
 function updateBoard() {
   const shouldBeOpen = state.view === 'board' || state.view === 'scheme';
   if (shouldBeOpen && !boardOpen) {
+    const resume = resumeBoard;
+    resumeBoard = false;
     const { uid } = state.user;
     flushPendingSave(); // so it shows the latest edit
     board.open({
       profiles: state.profiles,
       profileId: state.profileId,
       program: PROGRAM,
+      resume,
       loadProfile: (id) => window.Firebase.loadProfileData(uid, id),
       saveLayout: (id, boardLayout) => window.Firebase.saveProfileData(uid, id, { boardLayout }, { waitForServer: false }),
+      saveLinks: (id, links) => window.Firebase.saveProfileData(uid, id, { links }, { waitForServer: false }),
       listSchemes: () => window.Firebase.listSchemes(uid),
       saveScheme: (scheme) => window.Firebase.saveScheme(uid, scheme),
       deleteScheme: (id) => window.Firebase.deleteScheme(uid, id),
+      loadNotes: () => window.Firebase.loadExerciseNotes(uid),
+      saveNote: (exercise, note) => window.Firebase.saveExerciseNote(uid, exercise.id, exercise.name, note),
       loadColors: () => window.Firebase.loadBoardColors(uid),
       saveColors: (colors) => window.Firebase.saveBoardColors(uid, colors),
       openPage: navigateTo,
@@ -2420,6 +2456,9 @@ async function duplicateProfileHandler(name) {
     weekTitles: state.weekTitles
   };
   try {
+    // The board's fields are part of the program too. They aren't kept in state.
+    const saved = await window.Firebase.loadProfileData(state.user.uid, state.profileId);
+    for (const field of ['links', 'boardLayout']) if (saved?.[field]) seed[field] = saved[field];
     await window.Firebase.createProfile(state.user.uid, name, seed);
     await refreshProfilesAndToast('Profile duplicated');
   } catch (e) {
@@ -3333,6 +3372,7 @@ async function loadUserProfileContext(uid) {
     state.view = 'home';
     state.viewHistory = [];
   }
+  if (!IS_NATIVE) reopenBoardAfterReload(uid);
 }
 
 // Startup shows the cached profile list immediately; this picks up changes made on other devices.
