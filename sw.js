@@ -9,6 +9,7 @@ const APP_SHELL = [
   './board.css',
   './scheme-editor.js',
   './library.js',
+  './workouts.js',
   './manifest.json',
   './program_data.json',
   './firebase-config.js',

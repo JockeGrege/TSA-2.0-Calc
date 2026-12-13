@@ -1951,6 +1951,12 @@ function updateBoard() {
       loadProfile: (id) => window.Firebase.loadProfileData(uid, id),
       saveLayout: (id, boardLayout) => window.Firebase.saveProfileData(uid, id, { boardLayout }, { waitForServer: false }),
       saveLinks: (id, links) => window.Firebase.saveProfileData(uid, id, { links }, { waitForServer: false }),
+      // The active profile's state follows by itself, as with a change made on another device.
+      saveWorkouts: (id, data) => {
+        flushPendingSave();
+        window.Firebase.saveProfileData(uid, id, data, { waitForServer: false });
+      },
+      toast: showToast,
       listSchemes: () => window.Firebase.listSchemes(uid),
       saveScheme: (scheme) => window.Firebase.saveScheme(uid, scheme),
       deleteScheme: (id) => window.Firebase.deleteScheme(uid, id),

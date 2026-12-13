@@ -1,8 +1,9 @@
 // The board: a full-screen map of a profile's exercises and the progression schemes they follow. Website only;
 // app.js loads this file when the board is opened.
 import {
-  analyzeProfile, applyChoices, blockWeeks, copyScheme, describeGroup, escapeHtml as esc, METHODS, newScheme, originalLibrary, ruleText, testGroup
+  analyzeProfile, applyChoices, blockWeeks, choiceFor, copyScheme, describeGroup, escapeHtml as esc, METHODS, newScheme, originalLibrary, ruleText, testGroup
 } from './library.js';
+import { describeLine, planWorkouts, undoWorkouts } from './workouts.js';
 import { closeEditor, openEditor, selectName } from './scheme-editor.js';
 
 const CARD_W = 250;
@@ -77,7 +78,7 @@ function remembered() {
 }
 
 // options: { profiles, profileId, program, resume, loadProfile(id), saveLayout(id, positions), saveLinks(id, links),
-//   listSchemes(), saveScheme(scheme), deleteScheme(id), loadNotes(), saveNote(exercise, note), loadColors(),
+//   saveWorkouts(id, data), toast(text), listSchemes(), saveScheme(scheme), deleteScheme(id), loadNotes(), saveNote(exercise, note), loadColors(),
 //   saveColors(colors), openPage('scheme'), onClose() }. resume: as it was before the page was reloaded.
 export async function open(options) {
   app = options;
@@ -108,6 +109,7 @@ export function close() {
   saveLayoutNow();
   closeMenu();
   stopConnecting();
+  root.querySelector('#board-workouts').close();
   editing = null;
   page = null;
   root.classList.add('hidden');
@@ -171,6 +173,7 @@ function showEditor() {
       rebuild();
     },
     onCopy: copyAndEdit,
+    onWorkouts: () => reviewWorkouts(editing),
     onDelete: (gone) => {
       ownSchemes = ownSchemes.filter((s) => s.id !== gone.id);
       app.deleteScheme(gone.id);
@@ -195,7 +198,7 @@ function adopt(source, scheme = copyScheme(source, draftId(source), source.name)
   drafts.delete(source.id);
   storeScheme(own);
   const links = { ...profile.links };
-  graph.links.filter((l) => l.schemeId === source.id).forEach((l) => { links[l.exerciseId] = { schemeId: own.id }; });
+  graph.links.filter((l) => l.schemeId === source.id).forEach((l) => { links[l.exerciseId] = choiceFor(l, source, own.id); });
   storeLinks(links);
   if (colors.schemes[source.id]) {
     colors.schemes[own.id] = colors.schemes[source.id];
@@ -212,20 +215,103 @@ function storeLinks(links) {
 
 // Connects exercises to a scheme, in this profile only. null: back to what the program gives.
 function connect(exerciseIds, schemeId) {
-  const given = analyzeProfile(profile, app.program).links;
-  const isGiven = (id, to) => given.find((l) => l.exerciseId === id)?.schemeId === to;
+  const given = analyzeProfile(profile, app.program);
+  const givenLink = (id) => given.links.find((l) => l.exerciseId === id);
+  const worked = (id) => graph.schemes.find((s) => s.id === id && !isOwn(id) && !isOriginal(s));
+  const startedAs = (id) => ownSchemes.find((s) => s.from && s.from === givenLink(id).schemeId);
+  // What to store for one exercise. Back on the scheme that began as its own, it gets its own rep ranges back.
+  const choice = (id, to) => {
+    const source = given.schemes.find((s) => s.id === givenLink(id).schemeId);
+    return source && startedAs(id)?.id === to ? choiceFor(givenLink(id), source, to) : { schemeId: to };
+  };
   let target = schemeId;
-  if (target && !isOwn(target) && !exerciseIds.every((id) => isGiven(id, target))) {
-    const scheme = graph.schemes.find((s) => s.id === target);
-    if (scheme && !isOriginal(scheme)) target = adopt(scheme).id;
+  if (target && worked(target) && !exerciseIds.every((id) => givenLink(id).schemeId === target)) target = adopt(worked(target)).id;
+  if (target) {
+    // A worked-out scheme exists only while an exercise follows it. Keep one that is left by its last, so it can be used again.
+    const left = new Set(graph.links.filter((l) => exerciseIds.includes(l.exerciseId)).map((l) => l.schemeId));
+    left.forEach((id) => {
+      if (id !== schemeId && worked(id) && graph.links.every((l) => l.schemeId !== id || exerciseIds.includes(l.exerciseId))) adopt(worked(id));
+    });
   }
   const links = { ...profile.links };
   exerciseIds.forEach((id) => {
-    if (!target || isGiven(id, target)) delete links[id];
-    else links[id] = { schemeId: target };
+    const to = target ?? (links[id]?.schemeId !== startedAs(id)?.id ? startedAs(id)?.id : null);
+    if (!to || givenLink(id).schemeId === to) delete links[id];
+    else links[id] = choice(id, to);
   });
   storeLinks(links);
   refresh();
+}
+
+// ========== UPDATING THE WORKOUTS ==========
+const differs = (exerciseId) => [...graph.workouts.changes, ...graph.workouts.kept].some((c) => c.exerciseId === exerciseId);
+
+// Shows what would change in the workouts, and changes them after a yes. openScheme: only the exercises that follow it.
+async function reviewWorkouts(openScheme = null) {
+  const schemeId = [...drafts].find(([, draft]) => draft === openScheme)?.[0] ?? openScheme;
+  const id = profileId;
+  const dialog = root.querySelector('#board-workouts');
+  saveLayoutNow();
+  const fresh = await app.loadProfile(id).catch(() => null); // something may have been logged on the phone meanwhile
+  if (id !== profileId || !fresh) return;
+  profile = { ...fresh, boardLayout: profile.boardLayout, links: profile.links };
+  refresh();
+  const only = schemeId && graph.links.filter((l) => l.schemeId === schemeId).map((l) => l.exerciseId);
+  const { changes, kept } = planWorkouts(profile, app.program, graph, only);
+  const scheme = schemeId && graph.schemes.find((s) => s.id === schemeId);
+  const list = (items) => [...new Set(items.map((c) => c.exerciseId))].map((exerciseId) => `
+    <h3>${esc(graph.exercises.find((e) => e.id === exerciseId).name)}</h3>
+    <ul>${items.filter((c) => c.exerciseId === exerciseId).map(changeHtml).join('')}</ul>`).join('');
+  const nothing = only && !only.length ? 'No exercise in this profile follows this progression. Connect one on the board first.'
+    : kept.length ? 'Nothing left to update.' : 'The workouts already match the board.';
+  dialog.innerHTML = `
+    <h2>Update workouts</h2>
+    <p>${esc(app.profiles.find((p) => p.id === id)?.name ?? '')}${scheme ? `, exercises with ${esc(scheme.name)}` : ''}</p>
+    <div class="board-changes">
+      ${changes.length ? list(changes) : `<p>${nothing}</p>`}
+      ${kept.length ? `<h2>Already logged, so left alone</h2>${list(kept)}` : ''}
+    </div>
+    ${changes.length ? '<p class="board-panel-note">Weights and notes stay as they are on the cards.</p>' : ''}
+    <div class="board-actions">
+      ${profile.workoutsUndo ? '<button class="btn btn-secondary" data-undo>Undo last update</button>' : ''}
+      <button class="btn btn-secondary" data-cancel>${changes.length ? 'Cancel' : 'Close'}</button>
+      ${changes.length ? `<button class="btn btn-primary" data-apply>Update ${changes.length} ${changes.length === 1 ? 'line' : 'lines'}</button>` : ''}
+    </div>`;
+  const run = async (work) => {
+    dialog.close();
+    const latest = await app.loadProfile(id).catch(() => null);
+    if (!latest || id !== profileId) { app.toast('Could not update the workouts. Nothing was changed.'); return; }
+    const message = work({ ...latest, links: profile.links });
+    const { customExercises, logs, workoutsUndo } = message.data;
+    app.saveWorkouts(id, { customExercises, logs, workoutsUndo });
+    Object.assign(profile, { customExercises, logs, workoutsUndo });
+    refresh();
+    app.toast(message.text);
+  };
+  dialog.onclick = (e) => {
+    if (e.target.closest('[data-cancel]')) dialog.close();
+    if (e.target.closest('[data-apply]')) {
+      run((latest) => {
+        const plan = planWorkouts(latest, app.program, graph, only);
+        return { data: { ...plan.data, workoutsUndo: plan.undo }, text: 'Workouts updated' };
+      });
+    }
+    if (e.target.closest('[data-undo]')) {
+      run((latest) => {
+        const { data, left } = undoWorkouts(latest, latest.workoutsUndo || {});
+        return { data: { ...data, workoutsUndo: null }, text: left ? `Put back, except ${left} ${left === 1 ? 'day' : 'days'} changed since then` : 'The workouts are as they were' };
+      });
+    }
+  };
+  if (!dialog.open) dialog.showModal();
+}
+
+function changeHtml({ week, day, name, before, after }) {
+  const exercise = graph.exercises.find((e) => name === e.name);
+  const part = exercise ? '' : `${esc(name.split(' - ').at(-1))}: `;
+  const text = !before ? `<b>${esc(describeLine(after))}</b> added` : !after ? `<s>${esc(describeLine(before))}</s> removed`
+    : describeLine(before) === describeLine(after) ? `renamed to <b>${esc(after.name)}</b>` : `<s>${esc(describeLine(before))}</s> → <b>${esc(describeLine(after))}</b>`;
+  return `<li><span>Week ${week}, day ${day}</span> <span>${part}${text}</span></li>`;
 }
 
 function toggleLock(scheme) {
@@ -312,6 +398,9 @@ function refresh() {
 
 function rebuild() {
   graph = buildGraph(profile, app.program, { everything: showAll, ownSchemes, saved: profile.boardLayout });
+  graph.workouts = planWorkouts(profile, app.program, graph);
+  const { length } = graph.workouts.changes;
+  root.querySelector('[data-tool="workouts"]').textContent = length ? `Update workouts (${length})` : 'Update workouts';
 }
 
 // Every exercise and scheme the profile uses, and the person's own schemes. With everything on, also the originals it
@@ -320,9 +409,9 @@ export function buildGraph(profile, program, { everything = false, ownSchemes = 
   const original = originalLibrary(program);
   const given = analyzeProfile(profile, program);
   const found = applyChoices(given, profile.links, [...ownSchemes, ...original.schemes]);
-  // An edited scheme takes the place of the worked-out one it started as.
-  const inPlace = given.schemes.flatMap((s) => [...found.schemes.filter((x) => x.id === s.id), ...ownSchemes.filter((x) => x.from === s.id)]);
-  const own = [...inPlace, ...ownSchemes.filter((s) => !inPlace.includes(s))];
+  // In the order of their exercises, so an edited scheme takes the place of the one it started as.
+  const following = [...new Set(found.links.map((l) => l.schemeId))].map((id) => [...found.schemes, ...ownSchemes].find((s) => s.id === id)).filter(Boolean);
+  const own = [...following, ...ownSchemes.filter((s) => !following.includes(s))];
   const usedExercises = new Set(found.links.map((l) => l.exerciseId));
   const usedSchemes = new Set(found.links.map((l) => l.schemeId));
   const keep = (used) => (item) => everything || used.has(item.id);
@@ -460,6 +549,7 @@ function build() {
       <label class="board-check"><input id="board-all" type="checkbox" /> Show unused originals</label>
       <div class="board-tools">
         <button class="btn btn-primary" data-tool="progressions">Progressions</button>
+        <button class="btn btn-secondary" data-tool="workouts" title="Carry the progressions over to this profile's workouts">Update workouts</button>
         <button class="btn btn-secondary" data-tool="organize" title="Line the cards up in the nearest rows and columns">Organize</button>
         <button class="btn btn-secondary" data-tool="reset" title="Put every card back in its automatic place">Reset layout</button>
       </div>
@@ -477,7 +567,8 @@ function build() {
       <div id="board-menu" class="board-menu hidden" role="menu"></div>
       <p id="board-message" class="board-message hidden" role="status"></p>
       <aside id="board-panel" class="board-panel hidden" aria-label="Details"></aside>
-    </div>`;
+    </div>
+    <dialog id="board-workouts" class="board-dialog" aria-label="Update workouts"></dialog>`;
   document.body.appendChild(root);
 
   const on = (selector, type, handler) => root.querySelector(selector).addEventListener(type, handler);
@@ -488,6 +579,7 @@ function build() {
     const { tool } = e.target.dataset;
     if (!tool || !graph) return;
     if (tool === 'progressions') openProgressions();
+    if (tool === 'workouts') reviewWorkouts();
     if (tool === 'organize') organizeAll();
     if (tool === 'reset' && confirm('Put every card back in its automatic place?')) {
       profile.boardLayout = null;
@@ -539,7 +631,7 @@ function build() {
   });
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#board-menu')) closeMenu(); }, true);
   document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || page !== 'board') return;
+    if (e.key !== 'Escape' || page !== 'board' || root.querySelector('dialog[open]')) return;
     if (menuItems) closeMenu();
     else if (connecting) stopConnecting();
     else select(null);
@@ -765,7 +857,7 @@ function menuFor(id, point) {
   const several = ids.length > 1;
   return [
     { label: several ? `Connect ${ids.length} exercises to another progression` : 'Connect to another progression', run: () => startConnecting(ids, true) },
-    ids.some((x) => graph.links.find((l) => l.exerciseId === x)?.chosen) && { label: "Back to the program's progression", run: () => connect(ids, null) },
+    ids.some(differs) && { label: "Back to the program's progression", run: () => connect(ids, null) },
     !several && schemeOf(id) && { label: 'Open its progression', run: () => openProgressions(schemeOf(id).id) },
     !several && { label: 'Edit note', run: () => { select(id); root.querySelector('[data-note]').focus(); } }
   ];
@@ -854,9 +946,10 @@ function exerciseDetails(e) {
   return `
     <h3>Progression in this profile</h3>
     ${scheme ? `<select class="board-select" data-progression aria-label="Progression">
-        ${link.chosen ? "<option value=\"\">Back to the program's progression</option>" : ''}
+        ${differs(e.id) ? "<option value=\"\">Back to the program's progression</option>" : ''}
         ${BLOCKS.map((b) => `<optgroup label="${b.title}">${options(allSchemes().filter((s) => s.category === b.id))}</optgroup>`).join('')}</select>
-      ${goLink(scheme, 'Show it on the board')}` : '<p>Not used in this profile.</p>'}
+      ${goLink(scheme, 'Show it on the board')}
+      ${graph.workouts.changes.some((c) => c.exerciseId === e.id) ? '<p class="board-panel-note">The workouts still have the sets from before. Press Update workouts to change them.</p>' : ''}` : '<p>Not used in this profile.</p>'}
     <h3><label for="board-note">Note</label></h3>
     <textarea id="board-note" class="board-textarea" data-note="${esc(e.id)}" rows="5" maxlength="4000" placeholder="Setup, cues, anything to remember">${esc(notes?.[e.id] ?? e.instructions)}</textarea>
     <p class="board-panel-note">The same in every profile with this exercise.</p>

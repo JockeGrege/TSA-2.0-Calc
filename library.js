@@ -67,10 +67,11 @@ export function parseNote(note) {
 }
 
 // ========== COLLECTING EACH EXERCISE'S WEEKS ==========
-// days: (week) => [[exercise, ...], ...]. Returns name -> { name, notes, weeks }, in the order they appear.
-function collectExercises(weekNumbers, days) {
+// days: (week) => [[exercise, ...], ...]. Returns name -> { name, entries, weeks }, in the order they appear. An entry is
+// one line: where it is, and the kind of its group.
+export function collectExercises(weekNumbers, days) {
   const found = new Map();
-  weekNumbers.forEach((week) => days(week).forEach((exercises, dayIdx) => exercises.forEach((ex) => {
+  weekNumbers.forEach((week) => days(week).forEach((exercises, dayIdx) => exercises.forEach((ex, exIdx) => {
     const { name, kind } = splitName(ex.name);
     if (!found.has(name)) found.set(name, { name, entries: [], weeks: [] });
     const item = found.get(name);
@@ -81,9 +82,12 @@ function collectExercises(weekNumbers, days) {
     const group = parseGroup(ex);
     if (kind) group.kind = kind;
     session.groups.push(group);
-    item.entries.push({ key: groupKey(week, w.sessions.indexOf(session), session.groups.length - 1), ex, note: parseNote(ex.note) });
+    item.entries.push({ key: groupKey(week, w.sessions.indexOf(session), session.groups.length - 1), ex, week, dayIdx, exIdx, group, note: parseNote(ex.note) });
   })));
-  for (const item of found.values()) item.weeks.forEach((w) => w.sessions.forEach(markTopSet));
+  for (const item of found.values()) {
+    item.weeks.forEach((w) => w.sessions.forEach(markTopSet));
+    item.entries.forEach((e) => { e.kind = e.group.kind; });
+  }
   return found;
 }
 
@@ -245,27 +249,44 @@ function differentReps(base, weeks) {
 }
 
 // ========== A PROFILE'S OWN CHOICES ==========
-// stored: the profile's links field, { exerciseId: { schemeId } }, for exercises the person connected to another scheme
-// than the one their program gives. An own scheme that started as a worked-out one has that one's id in "from". With it,
-// the exercise's own rep ranges and planned weights still count, in the weeks that kept their shape.
+// stored: the profile's links field, { exerciseId: { schemeId, reps } }, for exercises the person connected to another
+// scheme than the one their program gives. reps: the exercise's own rep ranges, see choiceFor(). An own scheme that started
+// as a worked-out one has that one's id in "from". The planned weights in the workouts' notes still count in the weeks that
+// have the same shape as in the workouts.
 // A scheme that no longer exists is ignored, which takes the exercise back to what its program gives.
 export function applyChoices(found, stored, available) {
   const links = found.links.map((link) => {
     const choice = stored?.[link.exerciseId];
     const scheme = choice && available.find((s) => s.id === choice.schemeId);
     if (!scheme) return link;
-    const changed = { exerciseId: link.exerciseId, schemeId: scheme.id, repOverrides: {}, planned: {}, plannedBasis: null, chosen: true };
-    const source = scheme.from === link.schemeId && found.schemes.find((s) => s.id === scheme.from);
-    if (!source) return changed;
+    const repOverrides = {};
+    for (const [key, { base, own }] of Object.entries(choice.reps || {})) {
+      const [week, session, group] = key.split('-').map(Number);
+      const reps = scheme.weeks.find((w) => w.week === week)?.sessions[session]?.groups[group]?.reps;
+      if (sameRange(reps, base)) repOverrides[key] = own;
+    }
+    const source = found.schemes.find((s) => s.id === link.schemeId);
     const shape = (s, week) => signature(s.weeks.filter((w) => w.week === week), { withReps: false });
-    const keep = (values) => Object.fromEntries(Object.entries(values).filter(([key]) => {
+    const planned = !source ? {} : Object.fromEntries(Object.entries(link.planned).filter(([key]) => {
       const week = Number(key.split('-')[0]);
       return shape(source, week) === shape(scheme, week);
     }));
-    return { ...changed, repOverrides: keep(link.repOverrides), planned: keep(link.planned), plannedBasis: link.plannedBasis };
+    return { exerciseId: link.exerciseId, schemeId: scheme.id, repOverrides, planned, plannedBasis: link.plannedBasis, chosen: true };
   });
   const used = new Set(links.map((l) => l.schemeId));
-  return { exercises: found.exercises, schemes: found.schemes.filter((s) => used.has(s.id) || !available.some((a) => a.from === s.id)), links };
+  return { exercises: found.exercises, schemes: found.schemes.filter((s) => used.has(s.id)), links };
+}
+
+const sameRange = (a, b) => !!a && !!b && a.min === b.min && a.max === b.max;
+
+// What to store in links for an exercise that follows a worked-out scheme, once that scheme is saved under its own id. Its
+// own rep ranges are kept with the scheme's range they replace, so they give way once the person changes that one.
+export function choiceFor(link, scheme, schemeId) {
+  const reps = Object.fromEntries(Object.entries(link.repOverrides).map(([key, own]) => {
+    const [week, session, group] = key.split('-').map(Number);
+    return [key, { base: scheme.weeks.find((w) => w.week === week).sessions[session].groups[group].reps, own }];
+  }));
+  return { schemeId, reps };
 }
 
 // A group as a person would write it: "3×6-8 + 10 s hold @ RPE 8".

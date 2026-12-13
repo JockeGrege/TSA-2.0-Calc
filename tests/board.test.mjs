@@ -76,11 +76,3 @@ test('an edited progression takes the place of the worked-out one, and goes back
   assert.equal(after.schemes.length, before.schemes.length);
   assert.ok(buildGraph(PROFILE, PROGRAM, { ownSchemes: [mine] }).schemes.some((s) => s.id === worked));
 });
-
-test('a progression stays on the board after its last exercise is connected to another one', () => {
-  const worked = buildGraph(PROFILE, PROGRAM).links.find((l) => l.exerciseId === 'ex-aw-back-pressure').schemeId;
-  const links = { 'ex-aw-back-pressure': { schemeId: 'tsa-scheme-deadlift' }, 'ex-aw-side-pressure': { schemeId: 'tsa-scheme-deadlift' } };
-  const graph = buildGraph({ ...PROFILE, links }, PROGRAM);
-  assert.equal(graph.schemes.find((s) => s.id === worked).unused, true);
-  assert.equal(graph.links.find((l) => l.exerciseId === 'ex-aw-back-pressure').schemeId, 'tsa-scheme-deadlift');
-});

@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { buildGraph } from '../board.js';
+import { analyzeProfile, choiceFor, copyScheme, newScheme } from '../library.js';
+import { describeLine, planWorkouts, undoWorkouts } from '../workouts.js';
+
+const PROGRAM = JSON.parse(readFileSync(new URL('../program_data.json', import.meta.url), 'utf8'));
+const line = (name, sets, reps, rpe, note = '') => ({ name, sets: String(sets), reps, intensity: `RPE ${rpe}`, type: 'rpe', rpe, percent: null, lift: null, trackedId: null, note });
+const CURL = 'AW Wrist Curl';
+const ID = 'ex-aw-wrist-curl';
+
+// Wrist curls every other week, with a top set and back-offs but not in the deload, then another exercise on the same day.
+function block() {
+  const customExercises = {};
+  for (let w = 1; w <= 9; w++) {
+    const day = [line('Bench', 3, '5', 8)];
+    if (w === 5) day.push(line(CURL, 2, '8', 6));
+    else if (w % 2 && w < 9) day.push(line(`${CURL} - top set`, 1, '5-6', 8, 'Target 45 kg on stack.'), line(`${CURL} - back-off`, 2, '8-10', 8));
+    day.push(line('AW Rising', 3, '8', 8));
+    PROGRAM[w].days.forEach((_, i) => { customExercises[`${w}-${i}`] = i ? [] : day; });
+  }
+  return { customExercises, logs: { '1-0-3': { weightUsed: '20' } } };
+}
+
+// The wrist curl's progression, edited.
+function edited(profile, edit) {
+  const found = analyzeProfile(profile, PROGRAM);
+  const link = found.links.find((l) => l.exerciseId === ID);
+  const source = found.schemes.find((s) => s.id === link.schemeId);
+  const mine = { ...copyScheme(source, 'mine', 'Mine'), from: source.id };
+  edit(mine);
+  const linked = { ...profile, links: { [ID]: choiceFor(link, source, 'mine') } };
+  return { profile: linked, ownSchemes: [mine], plan: (p = linked) => planWorkouts(p, PROGRAM, buildGraph(p, PROGRAM, { ownSchemes: [mine] })) };
+}
+const names = (day) => day.map((l) => l.name);
+const same = (a, b) => assert.deepEqual(a, b);
+
+test('a progression that was not changed leaves every workout alone', () => {
+  const { plan } = edited(block(), () => {});
+  const { changes, kept, undo } = plan();
+  same([changes, kept, undo], [[], [], {}]);
+});
+
+test('changed reps and RPE reach the card, and only that card', () => {
+  const { profile, plan } = edited(block(), (s) => {
+    const [top] = s.weeks[0].sessions[0].groups;
+    Object.assign(top, { reps: { min: 4, max: 6 }, rpe: 8.5 });
+  });
+  const { changes, data } = plan();
+  same(changes.map((c) => [c.week, c.day, c.name, describeLine(c.before), describeLine(c.after)]), [[1, 1, `${CURL} - top set`, '1×5-6 @ RPE 8', '1×4-6 @ RPE 8.5']]);
+  same(data.customExercises['1-0'][1], { ...profile.customExercises['1-0'][1], reps: '4-6', rpe: 8.5, intensity: 'RPE 8.5' });
+  same(data.customExercises['3-0'], profile.customExercises['3-0']);
+  same(data.logs, profile.logs);
+  same(plan({ ...profile, ...data }).changes, []); // nothing left to do
+});
+
+test('taking the top set out keeps the back-off line, and other exercises keep their logs', () => {
+  const { profile, plan } = edited(block(), (s) => { s.weeks[0].sessions[0].groups.shift(); });
+  const { data, undo } = plan();
+  same(names(data.customExercises['1-0']), ['Bench', `${CURL} - back-off`, 'AW Rising']);
+  same(data.logs, { '1-0-2': { weightUsed: '20' } });
+  const back = undoWorkouts({ ...profile, ...data }, undo);
+  same([back.data.customExercises, back.data.logs, back.left], [profile.customExercises, profile.logs, 0]);
+});
+
+test('added sets get a card after the ones before them, and an added week is put on the usual day', () => {
+  const { profile, plan } = edited(block(), (s) => {
+    const { groups } = s.weeks[0].sessions[0];
+    groups.push({ ...groups[1], kind: 'work', sets: 1, reps: { min: 15, max: 15 }, hold: 10 });
+    s.weeks.splice(1, 0, { week: 2, sessions: structuredClone(s.weeks[0].sessions) });
+  });
+  const { data } = plan();
+  same(names(data.customExercises['1-0']), ['Bench', `${CURL} - top set`, `${CURL} - back-off`, CURL, 'AW Rising']);
+  assert.equal(data.customExercises['1-0'][3].reps, '15 + 10s hold');
+  same(data.logs, { '1-0-4': { weightUsed: '20' } });
+  same(names(data.customExercises['2-0']), ['Bench', 'AW Rising', `${CURL} - top set`, `${CURL} - back-off`, CURL]);
+  same(plan({ ...profile, ...data }).changes, []);
+});
+
+test('lines with a log stay as they were, also when the progression no longer has them', () => {
+  const start = block();
+  start.logs = { '1-0-1': { weightUsed: '43.25', repsDone: '6', rpe: '8' }, '3-0-1': { weightUsed: '', repsDone: '' } };
+  const { profile, plan } = edited(start, (s) => {
+    s.weeks[0].sessions[0].groups.shift();
+    s.weeks[1].sessions[0].groups[0].rpe = 9;
+  });
+  const { changes, kept, data } = plan();
+  same(kept.map((c) => [c.week, c.name, c.after]), [[1, `${CURL} - top set`, null]]);
+  same(changes.map((c) => c.week), [3]); // an emptied log is no log
+  same(data.customExercises['1-0'], profile.customExercises['1-0']);
+});
+
+test('the rest of a lift follows when it is connected to another progression, and comes back with the original', () => {
+  const links = { 'tsa-ex-competition-squat': { schemeId: 'dp' } };
+  const ownSchemes = [{ ...newScheme('dp', 'Double'), repeat: true }];
+  const plan = (p) => planWorkouts(p, PROGRAM, buildGraph(p, PROGRAM, { ownSchemes }));
+  const first = plan({ links });
+  const squats = first.data.customExercises['1-0'].filter((l) => l.name === 'Competition Squat');
+  same(squats.map(describeLine), ['3×8-12 @ RPE 8']);
+  assert.equal(squats[0].lift, 'squat'); // percentages can still be worked out
+  assert.ok(!first.data.customExercises['1-2'].some((l) => /Squat/.test(l.name) && l.lift));
+  assert.ok(first.changes.every((c) => /Squat/.test((c.after || c.before).name)));
+  const second = plan({ ...first.data, links: { 'tsa-ex-competition-squat': { schemeId: 'tsa-scheme-competition-squat' } } });
+  const sets = (customExercises) => Object.entries(PROGRAM).flatMap(([w, x]) => x.days.map((d, i) => (customExercises[`${w}-${i}`] || d.exercises).filter((l) => l.lift === 'squat').map(describeLine)));
+  same(sets(second.data.customExercises), sets({}));
+});
+
+test('two exercises on the same day can both change', () => {
+  const { profile, ownSchemes } = edited(block(), (s) => { s.weeks[0].sessions[0].groups.shift(); });
+  const other = newScheme('other', 'Other');
+  const linked = { ...profile, links: { ...profile.links, 'ex-aw-rising': { schemeId: 'other' } } };
+  const { data } = planWorkouts(linked, PROGRAM, buildGraph(linked, PROGRAM, { ownSchemes: [...ownSchemes, { ...other, repeat: true }] }));
+  same(names(data.customExercises['1-0']), ['Bench', `${CURL} - back-off`, 'AW Rising']);
+  same(data.customExercises['1-0'].map((l) => l.reps), ['5', '8-10', '8']); // Rising is logged
+  same(data.customExercises['3-0'].map((l) => l.reps), ['5', '5-6', '8-10', '8-12']);
+  same(data.logs, { '1-0-2': { weightUsed: '20' } });
+});
+
+test('Undo leaves a day alone that was changed since', () => {
+  const { profile, plan } = edited(block(), (s) => { s.weeks.forEach((w) => { w.sessions[0].groups[0].sets = 5; }); });
+  const { data, undo } = plan();
+  const later = { ...profile, ...structuredClone(data) };
+  later.customExercises['3-0'][0].reps = '6';
+  const { data: back, left } = undoWorkouts(later, undo);
+  assert.equal(left, 1);
+  same(back.customExercises['1-0'], profile.customExercises['1-0']);
+  same(back.customExercises['3-0'], later.customExercises['3-0']);
+});

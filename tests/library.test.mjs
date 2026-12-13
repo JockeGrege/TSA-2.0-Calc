@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { addGroup, addWeek, analyzeProfile, applyChoices, blockWeeks, copyScheme, describeGroup, duplicateWeek, newScheme, originalLibrary, parseGroup, parseNote, parseNumber, parseRange, parseReps, removeWeek, setTest, testGroup } from '../library.js';
+import { addGroup, addWeek, analyzeProfile, applyChoices, blockWeeks, choiceFor, copyScheme, describeGroup, duplicateWeek, newScheme, originalLibrary, parseGroup, parseNote, parseNumber, parseRange, parseReps, removeWeek, setTest, testGroup } from '../library.js';
 
 const PROGRAM = JSON.parse(readFileSync(new URL('../program_data.json', import.meta.url), 'utf8'));
 const RULE = 'Add 1-2.5 kg when all sets hit top of range; cap RPE 8.5.';
@@ -185,16 +185,20 @@ test('a profile can connect an exercise to another scheme, and losing that schem
   assert.equal(squat(applyChoices(found, null, [mine])), 'tsa-scheme-competition-squat');
 });
 
-test('after editing a worked-out scheme, an exercise keeps its own values in the weeks that kept their shape', () => {
+test('after editing a worked-out scheme, an exercise keeps its own rep ranges until the scheme gets other ones', () => {
   const found = analyzeProfile(armwrestlingBlock(), PROGRAM);
   const from = found.links.find((l) => l.exerciseId === 'ex-aw-rising').schemeId;
   const edited = { ...copyScheme(found.schemes.find((s) => s.id === from), 'mine', 'Two sets'), from };
   edited.weeks[1].sessions[0].groups[0].sets = 4;
-  const stored = { 'ex-aw-rising': { schemeId: 'mine' }, 'ex-aw-pronation': { schemeId: 'mine' } };
+  edited.weeks[2].sessions[0].groups[0].reps = { min: 5, max: 5 };
+  const choice = choiceFor(found.links.find((l) => l.exerciseId === 'ex-aw-rising'), found.schemes.find((s) => s.id === from), 'mine');
+  const stored = { 'ex-aw-rising': choice, 'ex-aw-pronation': { schemeId: 'mine' } };
   const { links, schemes } = applyChoices(found, stored, [edited]);
   const rising = links.find((l) => l.exerciseId === 'ex-aw-rising');
   assert.deepEqual(rising.repOverrides['1-0-0'], { min: 8, max: 12 });
-  assert.equal(rising.repOverrides['2-0-0'], undefined);
+  assert.deepEqual(rising.repOverrides['2-0-0'], { min: 8, max: 12 });
+  assert.equal(rising.repOverrides['3-0-0'], undefined);
+  assert.equal(rising.planned['2-0-0'], undefined); // planned for other sets than these
   assert.equal(rising.planned['3-0-0'], 13);
   assert.ok(!schemes.some((s) => s.id === from)); // replaced by the edited one
 });

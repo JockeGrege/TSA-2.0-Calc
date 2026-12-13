@@ -28,7 +28,7 @@ let undo = [];
 let timer = null;
 
 // options: { readOnly, canDelete }. actions: { groups(), colorOf(scheme), onSelect(id), onNew(), onChange(scheme),
-//   onCopy(scheme), onDelete(scheme), onBack() }; groups() gives [{ title, schemes: [{ id, name, locked, color, users }] }].
+//   onCopy(scheme), onWorkouts(), onDelete(scheme), onBack() }; groups() gives [{ title, schemes: [{ id, name, locked, color, users }] }].
 export function openEditor(original, options, actions) {
   handlers = actions;
   if (scheme?.id === original.id) return; // the app drew itself again: keep what's being typed
@@ -102,7 +102,8 @@ function draw() {
       <button class="btn-icon" data-do="back" aria-label="Back to the board" title="Back to the board"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button>
       <input class="scheme-name" data-set="name" aria-label="Name" title="Name" placeholder="Name" value="${esc(scheme.name)}" maxlength="80" ${locked ? 'disabled' : ''} />
       <div class="board-tools">
-        ${readOnly ? '<button class="btn btn-primary" data-do="copy">Copy and edit</button>' : `
+        ${readOnly ? '<button class="btn btn-secondary" data-do="workouts">Update workouts</button><button class="btn btn-primary" data-do="copy">Copy and edit</button>' : `
+        <button class="btn btn-primary" data-do="workouts">Update workouts</button>
         <button class="btn btn-secondary" data-do="undo" ${undo.length && !locked ? '' : 'disabled'}>Undo</button>
         <button class="btn btn-secondary" data-do="copy">Copy</button>
         <button class="btn btn-secondary" data-do="lock" aria-pressed="${locked}">${locked ? 'Unlock' : 'Lock'}</button>
@@ -236,7 +237,7 @@ function settingsHtml() {
       <select data-set="category">${option('armwrestling', 'Armwrestling', scheme.category)}${option('accessory', 'Other', scheme.category)}</select></label>`}
     <label class="scheme-field">Note<textarea data-set="note" rows="4" maxlength="2000">${esc(scheme.note || '')}</textarea></label>
     <p class="scheme-help">Target is always the real weight. It's a suggestion for every exercise that follows this progression; an exercise's own target comes first.</p>
-    <p class="scheme-help">Your workouts don't follow the board yet. They stay as they are in the program.</p>`;
+    <p class="scheme-help">Your workouts change when you press Update workouts. You see what will change first.</p>`;
 }
 
 // ========== CHANGES ==========
@@ -254,6 +255,7 @@ function onClick(e) {
   else if (action === 'select') { leaveField(); handlers.onSelect(button.dataset.id); }
   else if (action === 'new') { leaveField(); save(); handlers.onNew(); }
   else if (action === 'copy') { save(); handlers.onCopy(structuredClone(scheme)); }
+  else if (action === 'workouts') { leaveField(); save(); handlers.onWorkouts(); }
   else if (action === 'lock') redraw(() => { scheme.locked = !scheme.locked; });
   else if (action === 'undo') {
     scheme = JSON.parse(undo.pop());
