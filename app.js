@@ -1845,7 +1845,8 @@ function resetNavigationToRoot() {
 if (IS_NATIVE) {
   const NativeApp = window.Capacitor.registerPlugin('App');
   NativeApp.addListener('backButton', () => {
-    if (!document.getElementById('modal-overlay').classList.contains('hidden')) closeModal();
+    if (isNoteFullScreen()) toggleNoteFullScreen();
+    else if (!document.getElementById('modal-overlay').classList.contains('hidden')) closeModal();
     else if (state.view !== 'home' && state.view !== 'auth') goBack();
     else NativeApp.minimizeApp();
   });
@@ -1853,6 +1854,7 @@ if (IS_NATIVE) {
 
 window.addEventListener('popstate', () => {
   if (suppressPopstate) { suppressPopstate = false; return; }
+  if (isNoteFullScreen()) { setNoteFullScreen(false); return; }
   if (!document.getElementById('modal-overlay').classList.contains('hidden')) {
     performCloseModal();
   } else {
@@ -3023,9 +3025,12 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
       <label>Target weight, real kg</label>
       <input type="text" inputmode="decimal" id="edit-target" placeholder="${suggested ?? '—'}" value="${escapeHtml(ex.targetKg ?? (percentOfTop(ex) == null && suggested == null ? noteRealTarget(ex.note) : null) ?? '')}" />
     </div>
-    <div class="form-group">
-      <label>Note (equipment, etc.)</label>
-      <input type="text" id="edit-note" placeholder="e.g. trap bar, close grip" value="${escapeHtml(ex.note || '')}" />
+    <div class="form-group note-field" id="edit-note-group">
+      <div class="note-field-head">
+        <label for="edit-note">Note (equipment, etc.)</label>
+        <button type="button" class="btn btn-secondary" id="edit-note-full" onclick="toggleNoteFullScreen()">Full screen</button>
+      </div>
+      <textarea id="edit-note" rows="2" placeholder="e.g. trap bar, close grip">${escapeHtml(ex.note || '')}</textarea>
     </div>
     <details class="form-more">
       <summary>More</summary>
@@ -3067,6 +3072,7 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
 // Shared by openEditModal/openAddModal - wires the cross-field show/hide behavior once
 // the form HTML above is in the DOM.
 function wireExerciseFormFieldListeners() {
+  document.getElementById('edit-note').addEventListener('input', growNote);
   // The intensity decides the type and percentage under More, so they can't be left behind at their old value.
   document.getElementById('edit-intensity').addEventListener('change', (e) => {
     const percent = e.target.value.match(/(\d+(?:[.,]\d+)?)\s*%/);
@@ -3087,6 +3093,35 @@ function wireExerciseFormFieldListeners() {
     if (e.target.value) document.getElementById('edit-tracked-new-group').classList.add('hidden');
   });
 }
+
+// The note's field grows with its text, up to part of the screen. It can be dragged further.
+function growNote() {
+  const note = document.getElementById('edit-note');
+  if (note.scrollHeight > note.clientHeight) note.style.height = `${Math.min(note.scrollHeight + 2, window.innerHeight * 0.4)}px`;
+}
+
+// Full screen is the same field, only larger, so there's nothing to carry over. Back leaves it, as Done does.
+const isNoteFullScreen = () => !!document.querySelector('.note-field.is-full');
+function setNoteFullScreen(full) {
+  const group = document.getElementById('edit-note-group');
+  group.classList.toggle('is-full', full);
+  document.getElementById('edit-note-full').textContent = full ? 'Done' : 'Full screen';
+  fitNoteToScreen();
+  if (full) document.getElementById('edit-note').focus();
+  else growNote();
+}
+function toggleNoteFullScreen() {
+  const full = !isNoteFullScreen();
+  setNoteFullScreen(full);
+  if (full) pushHistoryEntry();
+  else consumeHistoryEntry();
+}
+// Stays above a phone's keyboard, which covers the page without making it smaller.
+function fitNoteToScreen() {
+  const group = document.getElementById('edit-note-group');
+  if (group) group.style.height = isNoteFullScreen() ? `${window.visualViewport?.height ?? window.innerHeight}px` : '';
+}
+window.visualViewport?.addEventListener('resize', fitNoteToScreen);
 
 function openEditModal(week, dayIdx, exIdx) {
   const exercises = getExercises(week, dayIdx);
@@ -3240,6 +3275,7 @@ function openAddModal(week, dayIdx) {
 
 function openModalOverlay() {
   document.getElementById('modal-overlay').classList.remove('hidden');
+  if (document.getElementById('edit-note')) growNote();
   pushHistoryEntry();
 }
 
