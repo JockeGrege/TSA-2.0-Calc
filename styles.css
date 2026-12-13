@@ -1222,7 +1222,10 @@ input.rpe-red {
 .log-machine { margin-top: 8px; color: var(--text-muted); font-size: 0.85rem; }
 .log-machine:empty { display: none; }
 .log-machine strong { color: var(--text); }
-.log-machine button { padding: 4px 0; border: 0; background: none; color: var(--accent); font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
+.log-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.log-machine button:not(.log-option) { padding: 4px 0; border: 0; background: none; color: var(--accent); font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
+
+.log-option { flex: 1; padding: 12px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-input); color: var(--text-muted); font: inherit; white-space: nowrap; cursor: pointer; }
 
 .log-readonly-value {
   padding: 10px;

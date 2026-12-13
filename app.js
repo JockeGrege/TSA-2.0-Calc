@@ -3149,8 +3149,20 @@ function loggedMachineHtml(week, dayIdx, exIdx, log) {
   const real = loggedRealKg(log);
   if (real == null) return machine ? `${name} isn't measured yet, so the real weight is unknown.` : '';
   const about = machine && machineMath.realWeight(machine, Number(log.weightUsed))?.estimate ? 'about ' : '';
-  const odd = machine?.settings.length && !machine.settings.includes(Number(log.weightUsed)) ? ` ${weight} isn't one of its weights.` : '';
-  return `${weight} kg on ${name} = <strong>${about}${escapeHtml(real)} kg real</strong>${odd && `.${odd}`}`;
+  const line = `${weight} kg on ${name} = <strong>${about}${escapeHtml(real)} kg real</strong>`;
+  const settings = machine?.settings ?? [];
+  if (!settings.length || settings.includes(Number(log.weightUsed))) return line;
+  // Not a weight it has: the nearest one below and above, to tap.
+  const near = [settings.filter((s) => s < Number(log.weightUsed)).at(-1), settings.find((s) => s > Number(log.weightUsed))].filter((s) => s != null);
+  // Without preventDefault the field loses focus first, which redraws this line, and the tap would miss.
+  const options = near.map((s) => `<button class="log-option" onmousedown="event.preventDefault()" onclick="useLoggedWeight(${week},${dayIdx},${exIdx},${Number(s)})"><strong>${Number(s)} kg</strong> (${escapeHtml(machineMath.realWeight(machine, s).kg)} real)</button>`);
+  return `${line}. ${weight} isn't one of its weights. Did you mean:<div class="log-options">${options.join('')}</div>`;
+}
+
+function useLoggedWeight(week, dayIdx, exIdx, weight) {
+  const row = document.getElementById(`log-machine-${getLogKey(week, dayIdx, exIdx)}`).previousElementSibling;
+  row.querySelector('input').value = saveLog(week, dayIdx, exIdx, 'weightUsed', String(weight));
+  showLoggedMachine(week, dayIdx, exIdx);
 }
 
 // typed: what's in the field before it's saved.

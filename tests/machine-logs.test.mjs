@@ -65,7 +65,8 @@ test('a machine that is not measured has no real weight until it is', async () =
 test('a number the machine does not have, an estimate, 1:1 and no machine', async () => {
   const { app, state } = await start({ lines: [line('Curl'), line('Table'), line('Rows'), line('Bench', { lift: 'bench' })], chosen: { Curl: 'stc', Table: 'table', Bench: 'stc', Rows: 'gone' } });
   app.saveLog(1, 0, 0, 'weightUsed', '50');
-  assert.match(text(app, state.logs['1-0-0']), /^50 kg on STC &lt;b&gt; = about [\d.]+ kg real. 50 isn't one of its weights.$/);
+  assert.match(text(app, state.logs['1-0-0']), /^50 kg on STC &lt;b&gt; = about [\d.]+ kg real. 50 isn't one of its weights. Did you mean:47.5 kg \(35 real\)$/);
+  assert.match(text(app, { weightUsed: '41', machine: 'stc', realKg: 29.3 }), /Did you mean:40 kg \(28.6 real\)47.5 kg \(35 real\)$/);
   app.saveLog(1, 0, 1, 'weightUsed', '22.5');
   assert.deepEqual(plain(state.logs['1-0-1']), { weightUsed: '22.5', machine: 'table', realKg: 22.5 });
   assert.equal(app.loggedMachineHtml(1, 0, 1, state.logs['1-0-1']), '');
