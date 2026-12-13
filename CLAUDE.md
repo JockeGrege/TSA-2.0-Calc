@@ -2,7 +2,7 @@
 
 Mobile-first tracker for the TSA Intermediate 2.0 program. See `README.md` for features and setup.
 
-**Status:** last release 1.4.0 (2026-11-28, tag `v1.4.0`). Current: phase 1, release 1.4.1, branch `phase1/data-safety`.
+**Status:** last release 1.4.1 (2026-12-13, tag `v1.4.1`: edits stay in the right profile, special characters shown as typed, Linux Android build, first tests). Next: phase 2, release 1.5.0, branch `phase2/share-link`, waiting for a go.
 
 **Way of working:** the phased-delivery skill; plans in `docs/phaseN-plan.md`, releases in `docs/release.md`. One phase = one branch (`phaseN/<name>`) = one version.
 
@@ -18,4 +18,5 @@ Mobile-first tracker for the TSA Intermediate 2.0 program. See `README.md` for f
 - A new file the web app loads must be added to `APP_SHELL` (`sw.js`) and `WEB_FILES` (`scripts/build-www.mjs`).
 - The Firebase SDK version appears in `firebase-init.js`, `sw.js` and `scripts/build-www.mjs`; change all three together.
 - Never make startup or a user action wait for the network (see "Offline app shell" in the README).
+- Run `npm test` before every commit that touches `app.js`. Values from a profile go through `escapeHtml()` in HTML, and new profile fields are loaded in `applyProfileData()`.
 - Never uninstall the Android app from a phone to get past a signature mismatch: unsynced training data would be lost.
