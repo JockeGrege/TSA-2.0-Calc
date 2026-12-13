@@ -118,7 +118,9 @@ const state = {
   machines: {}, // exercise name -> id of the machine it's done on
   machineList: null, // the account's machines (see machines.js), or null until they're loaded
   machinesUnsubscribe: null,
-  logs: {}, // "week-dayIdx-exIdx" -> { weightUsed, repsDone, rpe }
+  // "week-dayIdx-exIdx" -> { weightUsed, repsDone, rpe }. On a machine also { machine, realKg }: its id, and what weightUsed, the
+  // machine's number, was in real weight then.
+  logs: {},
   editing: null, // { week, dayIdx, exIdx } or 'add'
 
   // Plate calculator settings (persisted, synced like maxes/rounding)
@@ -438,7 +440,7 @@ function computeLiftProgress(key) {
         if (!matches) return;
         const log = state.logs[getLogKey(week, dayIdx, exIdx)];
         if (!log) return;
-        const e1rm = estimate1RM(log.weightUsed, log.repsDone, log.rpe);
+        const e1rm = estimate1RM(loggedRealKg(log), log.repsDone, log.rpe);
         if (e1rm != null && (best == null || e1rm > best.value)) {
           best = { value: e1rm, dayIdx, exIdx, log };
         }
@@ -665,7 +667,7 @@ function showProgressPointDetail(key, week) {
     const log = point.log || {};
     body = `
       <div class="form-group"><label>Day</label><p class="log-readonly-value">${dayName} (Week ${week})</p></div>
-      <div class="form-group"><label>Logged</label><p class="log-readonly-value">${escapeHtml(log.weightUsed || '—')} × ${escapeHtml(log.repsDone || '—')}${log.rpe ? ` @RPE ${escapeHtml(log.rpe)}` : ''}</p></div>
+      <div class="form-group"><label>Logged</label><p class="log-readonly-value">${loggedWeightHtml(log)} × ${escapeHtml(log.repsDone || '—')}${log.rpe ? ` @RPE ${escapeHtml(log.rpe)}` : ''}</p></div>
       <div class="form-group"><label>Estimated 1RM</label><p class="log-readonly-value">${point.value}</p></div>
       <button class="btn btn-primary btn-block mt-4" onclick="closeModal();goToWeekDay(${week}, ${point.dayIdx});">Go to Day</button>
     `;
@@ -1179,7 +1181,7 @@ function renderTableViewDayTable(week, dayIdx, day) {
         <td>${escapeHtml(ex.reps || '—')}</td>
         <td>${escapeHtml(ex.intensity || '—')}</td>
         <td>${load ?? escapeHtml(ex.targetKg ?? '—')}</td>
-        <td class="col-logged">${escapeHtml(log.weightUsed || '—')}</td>
+        <td class="col-logged">${loggedWeightHtml(log)}</td>
         <td class="col-logged">${escapeHtml(log.repsDone || '—')}</td>
         <td class="col-logged">${log.rpe ? `<span class="badge ${rpeColorClass(log.rpe)}">${escapeHtml(log.rpe)}</span>` : '—'}</td>
       </tr>
@@ -1301,7 +1303,8 @@ function renderDay() {
               ? `<p class="log-readonly-value">${escapeHtml(log.weightUsed || '—')}</p>`
               : `<input type="text" inputmode="decimal" placeholder="—"
               value="${escapeHtml(log.weightUsed || '')}"
-              onchange="this.value = saveLog(${week},${dayIdx},${exIdx},'weightUsed',this.value)" />`}
+              oninput="showLoggedMachine(${week},${dayIdx},${exIdx},this.value)"
+              onchange="this.value = saveLog(${week},${dayIdx},${exIdx},'weightUsed',this.value); showLoggedMachine(${week},${dayIdx},${exIdx})" />`}
           </div>
           <div>
             <label>Reps Done</label>
@@ -1322,6 +1325,7 @@ function renderDay() {
               onchange="this.value = saveLog(${week},${dayIdx},${exIdx},'rpe',this.value); this.className = rpeColorClass(this.value);" />`}
           </div>
         </div>
+        <div class="log-machine" id="log-machine-${logKey}">${loggedMachineHtml(week, dayIdx, exIdx, log)}</div>
       </div>
     `;
   });
@@ -3071,7 +3075,7 @@ async function deleteProfileHandler(profileId) {
 // ========== LOGGING ==========
 function sanitizeNonNegativeDecimal(value) {
   if (value == null || value === '') return '';
-  const num = parseFloat(String(value).replace(/[^0-9.\-]/g, ''));
+  const num = parseFloat(String(value).replace(',', '.').replace(/[^0-9.\-]/g, ''));
   if (isNaN(num)) return '';
   return String(Math.max(0, num));
 }
@@ -3085,7 +3089,7 @@ function sanitizeNonNegativeInt(value) {
 
 function sanitizeRPEValue(value) {
   if (value == null || value === '') return '';
-  const num = parseFloat(String(value).replace(/[^0-9.\-]/g, ''));
+  const num = parseFloat(String(value).replace(',', '.').replace(/[^0-9.\-]/g, ''));
   if (isNaN(num)) return '';
   return String(Math.min(10, Math.max(1, num)));
 }
@@ -3099,9 +3103,66 @@ function saveLog(week, dayIdx, exIdx, field, value) {
 
   const key = getLogKey(week, dayIdx, exIdx);
   if (!state.logs[key]) state.logs[key] = {};
-  state.logs[key][field] = sanitized;
+  if (field === 'weightUsed') {
+    const { machine: _, realKg: __, ...others } = state.logs[key];
+    state.logs[key] = { ...others, ...weightOnMachine(getExercises(week, dayIdx)[exIdx], sanitized) };
+  } else {
+    state.logs[key][field] = sanitized;
+  }
   saveState();
   return sanitized;
+}
+
+// What a log keeps of a weight: with a machine, its number counts as that machine's.
+function weightOnMachine(ex, weightUsed) {
+  const id = ex.lift ? null : state.machines[exerciseName(ex.name)];
+  const machine = machineById(id);
+  if (!weightUsed || !id || (state.machineList && !machine)) return { weightUsed };
+  const real = machine && machineMath.realWeight(machine, Number(weightUsed));
+  return { weightUsed, machine: id, ...(real ? { realKg: real.kg } : {}) };
+}
+
+// The real weight of a log, for the charts and e1RM. null if its machine wasn't measured then and still isn't.
+function loggedRealKg(log) {
+  if (!log.machine) return log.weightUsed;
+  const machine = machineById(log.machine);
+  return log.realKg ?? (machine && machineMath.realWeight(machine, Number(log.weightUsed))?.kg) ?? null;
+}
+
+function loggedWeightHtml(log) {
+  const real = log.machine ? loggedRealKg(log) : null;
+  return escapeHtml(log.weightUsed || '—') + (real != null && Number(real) !== Number(log.weightUsed) ? ` (${escapeHtml(real)} real)` : '');
+}
+
+// Below the log's fields: "40 kg on STC Cable machine = 28.6 kg real".
+function loggedMachineHtml(week, dayIdx, exIdx, log) {
+  if (!log.weightUsed) return '';
+  const weight = escapeHtml(log.weightUsed);
+  if (!log.machine) {
+    // Logged before the exercise had a machine. Only the person knows what the number was.
+    const now = machineOf(getExercises(week, dayIdx)[exIdx]);
+    return now?.kind !== 'measured' ? '' : `${weight} counts as real kg. <button onclick="loggedOnMachine(${week},${dayIdx},${exIdx})">It was on ${escapeHtml(machineName(now))}</button>`;
+  }
+  const machine = machineById(log.machine);
+  if (machine?.kind === 'direct') return '';
+  const name = machine ? escapeHtml(machineName(machine)) : 'the machine';
+  const real = loggedRealKg(log);
+  if (real == null) return machine ? `${name} isn't measured yet, so the real weight is unknown.` : '';
+  const about = machine && machineMath.realWeight(machine, Number(log.weightUsed))?.estimate ? 'about ' : '';
+  const odd = machine?.settings.length && !machine.settings.includes(Number(log.weightUsed)) ? ` ${weight} isn't one of its weights.` : '';
+  return `${weight} kg on ${name} = <strong>${about}${escapeHtml(real)} kg real</strong>${odd && `.${odd}`}`;
+}
+
+// typed: what's in the field before it's saved.
+function showLoggedMachine(week, dayIdx, exIdx, typed) {
+  const key = getLogKey(week, dayIdx, exIdx);
+  const log = typed === undefined ? state.logs[key] || {} : weightOnMachine(getExercises(week, dayIdx)[exIdx], sanitizeNonNegativeDecimal(typed));
+  document.getElementById(`log-machine-${key}`).innerHTML = loggedMachineHtml(week, dayIdx, exIdx, log);
+}
+
+function loggedOnMachine(week, dayIdx, exIdx) {
+  saveLog(week, dayIdx, exIdx, 'weightUsed', state.logs[getLogKey(week, dayIdx, exIdx)].weightUsed);
+  showLoggedMachine(week, dayIdx, exIdx);
 }
 
 function clearExerciseLog(week, dayIdx, exIdx) {

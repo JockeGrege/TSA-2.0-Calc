@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { profile, sleep, startApp } from './harness.mjs';
+
+const line = (name, more = {}) => ({ name, sets: '1', reps: '8', intensity: 'RPE 8', type: 'rpe', rpe: 8, percent: null, lift: null, trackedId: 'curl', note: '', ...more });
+const STC = {
+  id: 'stc', name: 'STC <b>', kind: 'measured', settings: [15, 25, 40, 47.5],
+  readings: [[15, 14.5], [25, 21.4], [40, 28.6], [47.5, 35]].map(([setting, real]) => ({ setting, real }))
+};
+const TABLE = { id: 'table', name: 'Table', kind: 'direct', settings: [] };
+const start = async ({ lines = [line('Curl')], machines = [STC, TABLE], chosen = { Curl: 'stc' }, logs = {} } = {}) => {
+  const started = await startApp({ machines, profiles: { a: profile({ name: 'A', customExercises: { '1-0': lines }, machines: chosen, logs }) } });
+  await sleep(60);
+  return started;
+};
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const text = (app, log) => app.loggedMachineHtml(1, 0, 0, log).replace(/<[^>]+>/g, '');
+
+test('a log keeps the number on the machine, its real weight and the machine', async () => {
+  const { app, state } = await start();
+  assert.equal(app.saveLog(1, 0, 0, 'weightUsed', '40'), '40');
+  app.saveLog(1, 0, 0, 'repsDone', '8');
+  assert.deepEqual(plain(state.logs['1-0-0']), { weightUsed: '40', machine: 'stc', realKg: 28.6, repsDone: '8' });
+  assert.equal(text(app, state.logs['1-0-0']), '40 kg on STC &lt;b&gt; = 28.6 kg real');
+  assert.equal(app.loggedWeightHtml(state.logs['1-0-0']), '40 (28.6 real)');
+  app.saveLog(1, 0, 0, 'weightUsed', '');
+  assert.deepEqual(plain(state.logs['1-0-0']), { weightUsed: '', repsDone: '8' });
+});
+
+test('the progress chart uses the real weight', async () => {
+  const { app } = await start({ logs: { '1-0-0': { weightUsed: '40', realKg: 28.6, machine: 'stc', repsDone: '8', rpe: '8' } } });
+  assert.equal(app.computeLiftProgress('curl')[1].value, app.estimate1RM(28.6, 8, 8));
+});
+
+test('a log from before stays as it was, until the person says it was on the machine', async () => {
+  const { app, state } = await start({ logs: { '1-0-0': { weightUsed: '40', repsDone: '8', rpe: '8' } } });
+  assert.equal(app.computeLiftProgress('curl')[1].value, app.estimate1RM(40, 8, 8));
+  assert.equal(text(app, state.logs['1-0-0']), '40 counts as real kg. It was on STC &lt;b&gt;');
+  app.saveLog(1, 0, 0, 'rpe', '9');
+  assert.equal(state.logs['1-0-0'].machine, undefined);
+  app.loggedOnMachine(1, 0, 0);
+  assert.equal(state.logs['1-0-0'].realKg, 28.6);
+});
+
+test('a later change to the readings or the machine leaves what was logged', async () => {
+  const { app, state } = await start();
+  app.saveLog(1, 0, 0, 'weightUsed', '40');
+  state.machineList = [{ ...STC, fixed: [{ setting: 40, real: 30 }], readings: STC.readings }, TABLE];
+  state.machines = { Curl: 'table' };
+  assert.equal(app.loggedRealKg(state.logs['1-0-0']), 28.6);
+  state.machineList = []; // deleted, or a coach's view
+  assert.equal(text(app, state.logs['1-0-0']), '40 kg on the machine = 28.6 kg real');
+});
+
+test('a machine that is not measured has no real weight until it is', async () => {
+  const { app, state } = await start({ machines: [{ ...STC, readings: [] }] });
+  app.saveLog(1, 0, 0, 'weightUsed', '40');
+  app.saveLog(1, 0, 0, 'repsDone', '8');
+  assert.equal(app.computeLiftProgress('curl')[1], null);
+  assert.equal(text(app, state.logs['1-0-0']), "STC &lt;b&gt; isn't measured yet, so the real weight is unknown.");
+  state.machineList = [{ ...state.machineList[0], readings: STC.readings }];
+  assert.equal(app.loggedRealKg(state.logs['1-0-0']), 28.6);
+});
+
+test('a number the machine does not have, an estimate, 1:1 and no machine', async () => {
+  const { app, state } = await start({ lines: [line('Curl'), line('Table'), line('Rows'), line('Bench', { lift: 'bench' })], chosen: { Curl: 'stc', Table: 'table', Bench: 'stc', Rows: 'gone' } });
+  app.saveLog(1, 0, 0, 'weightUsed', '50');
+  assert.match(text(app, state.logs['1-0-0']), /^50 kg on STC &lt;b&gt; = about [\d.]+ kg real. 50 isn't one of its weights.$/);
+  app.saveLog(1, 0, 1, 'weightUsed', '22.5');
+  assert.deepEqual(plain(state.logs['1-0-1']), { weightUsed: '22.5', machine: 'table', realKg: 22.5 });
+  assert.equal(app.loggedMachineHtml(1, 0, 1, state.logs['1-0-1']), '');
+  for (const i of [2, 3]) {
+    app.saveLog(1, 0, i, 'weightUsed', '60');
+    assert.deepEqual(plain(state.logs[`1-0-${i}`]), { weightUsed: '60' });
+  }
+});
+
+test('a decimal comma', async () => {
+  const { app } = await start();
+  assert.equal(app.saveLog(1, 0, 0, 'weightUsed', '47,5'), '47.5');
+  assert.equal(app.saveLog(1, 0, 0, 'rpe', '7,5'), '7.5');
+});
