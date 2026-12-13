@@ -2,7 +2,7 @@
 
 Mobile-first tracker for the TSA Intermediate 2.0 program. See `README.md` for features and setup.
 
-**Status:** last release 1.5.1 (2026-12-13, tag `v1.5.1`). Next: phase 4, release 1.6.0 (progression library and board, web only), branch `phase4/board`, plan written, waiting for agreement and a go. The full feature is split over phases 4-8; spec in `docs/phase4-spec.md`.
+**Status:** last release 1.5.1 (2026-12-13, tag `v1.5.1`). Next: phase 4, release 1.6.0 (progression library and board, web only), branch `phase4/board`, agreed; step 1 of 5 (library and grouping) built, waiting for the person's check. The full feature is split over phases 4-8; spec in `docs/phase4-spec.md`.
 
 **Way of working:** the phased-delivery skill; plans in `docs/phaseN-plan.md`, releases in `docs/release.md`. One phase = one branch (`phaseN/<name>`) = one version.
 
@@ -10,7 +10,7 @@ Mobile-first tracker for the TSA Intermediate 2.0 program. See `README.md` for f
 - Vanilla JS, no framework, no bundler. GitHub Pages serves the repo root from `main`, so **merging to `main` is a production deploy**.
 - `scripts/build-www.mjs` builds `www/` for the Android app (Capacitor, `com.anvilstrength.app`).
 - Checks: `npm test` (app), `npm run test:rules` (Firestore rules), `npm run dev` (test copy with emulators on port 8090).
-- `app.js`: global `state`, `render()` builds HTML strings. `firebase-init.js`: all Firebase access, exposed as `window.Firebase`.
+- `app.js`: global `state`, `render()` builds HTML strings. `firebase-init.js`: all Firebase access, exposed as `window.Firebase`. `library.js`: exercises, progression schemes and links worked out from a program (pure functions).
 
 ## Hard rules
 - The repo is public and `docs/` is gitignored on purpose. Never commit anything from `docs/`, and don't describe unreleased security problems in commits, branches, PRs or this file.

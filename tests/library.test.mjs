@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { analyzeProfile, describeGroup, originalLibrary, parseGroup, parseNote, parseReps } from '../library.js';
+
+const PROGRAM = JSON.parse(readFileSync(new URL('../program_data.json', import.meta.url), 'utf8'));
+const RULE = 'Add 1-2.5 kg when all sets hit top of range; cap RPE 8.5.';
+
+// A block built like a real hybrid program: the original lifts plus armwrestling exercises, weeks 1-8.
+const line = (name, sets, reps, rpe, note = '') => ({ name, sets: String(sets), reps, intensity: `RPE ${rpe}`, type: 'rpe', rpe, percent: null, lift: null, trackedId: null, note });
+const RPES = [7, 7.5, 8, 8, 6, 8, 8, 8];
+const HOLDS = [10, 10, 10, 10, 0, 10, 12, 15];
+function armwrestlingBlock() {
+  const customExercises = {};
+  for (let w = 1; w <= 8; w++) {
+    const rpe = RPES[w - 1];
+    const deload = w === 5;
+    const early = w < 5;
+    const kept = (day, names) => PROGRAM[w].days[day].exercises.filter((e) => names.includes(e.name));
+    const held = (name, kg, note = '') => (deload
+      ? line(name, 2, '6 (no hold)', rpe, `Target ${kg} kg. ${note}${RULE}`)
+      : line(name, 3, `${early ? '6-8' : '4-6'} + ${HOLDS[w - 1]}s hold`, rpe, `Target ${kg} kg. ${note}${RULE}`));
+    const twoSets = (name, first, later) => line(name, deload ? 1 : 2, deload ? '8' : early ? first : later, rpe, `Target ${10 + w} kg. Left arm first. ${RULE}`);
+
+    const day1 = kept(0, ['Competition Squat', 'Bench Press']);
+    if (deload) day1.push(line('AW Wrist Curl', 2, '8', 6));
+    else if (w % 2) day1.push(line('AW Wrist Curl - top set', 1, '5-6', 8, 'Target 20 kg on stack (~12.5 kg real). Add 1-2.5 kg when the top set hits the top of the rep range.'), line('AW Wrist Curl - back-off', 2, '8-10', 8));
+    else day1.push(line('Low Cupping', 2, w > 5 ? '5-8 + 10s hold' : '8-12', w > 5 ? 8 : 7));
+    day1.push(held('AW Supination', 10 + w / 2));
+    customExercises[`${w}-0`] = day1;
+    customExercises[`${w}-1`] = [...kept(1, ['Deadlift', 'Bench Press']), held('AW Back Pressure', 12.5, 'Load = machine stack kg. '), twoSets('AW Pronation', '8-10', '4-6')];
+    customExercises[`${w}-2`] = [...kept(2, ['Competition Squat']), line('AW EZ Curl', early ? 3 : 2, deload ? '6' : early ? '5-7' : '4-6', deload ? 6 : early ? 7 : 8, RULE), twoSets('AW Rising', '8-12', '5-8')];
+    customExercises[`${w}-3`] = kept(3, ['Bench Press']).concat(PROGRAM[w].days[3].exercises.filter((e) => e.name.includes('Lat Pulldown')).map((e) => ({ ...e, name: 'Fat Grip Lat Pulldown' })));
+  }
+  return { customExercises };
+}
+
+test('every line of the original program is understood', () => {
+  Object.values(PROGRAM).forEach((w) => w.days.forEach((d) => d.exercises.forEach((ex) => {
+    const g = parseGroup(ex);
+    assert.equal(g.repsText, undefined, ex.reps);
+    assert.ok(g.sets || g.totalReps, ex.name);
+    if (ex.type === 'percentage') assert.equal(g.percent, ex.percent);
+    if (ex.type === 'rpe') assert.equal(g.rpe, ex.rpe);
+  })));
+});
+
+test('reps, holds and notes are read as a person means them', () => {
+  assert.deepEqual(parseReps('6-8 + 10s hold'), { reps: { min: 6, max: 8 }, hold: 10 });
+  assert.deepEqual(parseReps('6 (no hold)'), { reps: { min: 6, max: 6 }, hold: null });
+  assert.equal(parseReps('as many as possible'), null);
+  assert.equal(parseGroup({ sets: '3', reps: 'as many as possible', type: 'other' }).repsText, 'as many as possible');
+
+  const note = parseNote(`Target 42.5 kg. Elbow at 90. ${RULE}`);
+  assert.equal(note.target, 42.5);
+  assert.equal(note.maxRpe, 8.5);
+  assert.deepEqual(note.increment, { min: 1, max: 2.5 });
+  assert.equal(note.earnedBy, 'allSets');
+  assert.equal(note.onStack, false);
+  assert.equal(note.instructions, `Elbow at 90. ${RULE}`);
+});
+
+test('the original library has one scheme per lift, with its top sets, back-offs and test week', () => {
+  const { exercises, schemes, links } = originalLibrary(PROGRAM);
+  assert.equal(new Set(exercises.map((e) => e.id)).size, exercises.length);
+  assert.equal(links.length, exercises.length);
+  const squat = schemes.find((s) => s.id === 'tsa-scheme-competition-squat');
+  assert.equal(squat.method, 'percentage');
+  assert.equal(squat.weeks.length, 9);
+  assert.deepEqual(squat.weeks[0].sessions.map((s) => s.groups.map((g) => `${g.kind} ${describeGroup(g)}`)),
+    [['top 1×3 @ 80%', 'backoff 3×8 @ 69%'], ['work 6×4 @ 73%']]);
+  assert.equal(describeGroup(squat.weeks[8].sessions[1].groups[0]), '1×1 @ RPE 9.5+');
+});
+
+test('armwrestling exercises are grouped by their actual progression', () => {
+  const { exercises, schemes, links } = analyzeProfile(armwrestlingBlock(), PROGRAM);
+  const using = (schemeName) => {
+    const { id } = schemes.find((s) => s.name === schemeName);
+    return links.filter((l) => l.schemeId === id).map((l) => exercises.find((e) => e.id === l.exerciseId).name).sort();
+  };
+  assert.deepEqual(schemes.map((s) => s.name).sort(), ['Armwrestling-Cupping', 'Armwrestling-Heavy-Curl', 'Armwrestling-Reps-And-Hold', 'Armwrestling-Top-Set-Back-Off', 'Armwrestling-Two-Sets']);
+  assert.deepEqual(using('Armwrestling-Reps-And-Hold'), ['AW Back Pressure', 'AW Supination']);
+  assert.deepEqual(using('Armwrestling-Two-Sets'), ['AW Pronation', 'AW Rising']);
+  assert.deepEqual(using('Armwrestling-Top-Set-Back-Off'), ['AW Wrist Curl']);
+
+  const holds = schemes.find((s) => s.name === 'Armwrestling-Reps-And-Hold');
+  assert.equal(holds.method, 'double');
+  assert.deepEqual(holds.rules, { increment: { min: 1, max: 2.5 }, maxRpe: 8.5, earnedBy: 'allSets' });
+  assert.equal(schemes.find((s) => s.name === 'Armwrestling-Top-Set-Back-Off').rules.earnedBy, 'topSet');
+});
+
+test('each exercise keeps its own rep ranges, planned weights and left/right setting', () => {
+  const { exercises, links } = analyzeProfile(armwrestlingBlock(), PROGRAM);
+  const link = (id) => links.find((l) => l.exerciseId === id);
+  assert.deepEqual(link('ex-aw-rising').repOverrides['1-0-0'], { min: 8, max: 12 });
+  assert.equal(link('ex-aw-rising').repOverrides['5-0-0'], undefined); // the same in both
+  assert.deepEqual(link('ex-aw-pronation').repOverrides, {});
+  assert.equal(link('ex-aw-pronation').planned['3-0-0'], 13);
+  assert.equal(link('ex-aw-back-pressure').plannedBasis, 'displayed');
+  assert.equal(link('ex-aw-supination').plannedBasis, 'unknown');
+  assert.equal(exercises.find((e) => e.id === 'ex-aw-rising').sides, 'each');
+  assert.equal(exercises.find((e) => e.id === 'ex-aw-ez-curl').sides, 'both');
+});
+
+test('unchanged original lifts, and other exercises with the same progression, use the original schemes', () => {
+  const { exercises, links } = analyzeProfile(armwrestlingBlock(), PROGRAM);
+  const scheme = (id) => links.find((l) => l.exerciseId === id).schemeId;
+  assert.equal(scheme('tsa-ex-competition-squat'), 'tsa-scheme-competition-squat');
+  assert.equal(scheme('tsa-ex-deadlift'), 'tsa-scheme-deadlift');
+  assert.equal(scheme('ex-fat-grip-lat-pulldown'), 'tsa-scheme-neutral-underhand-lat-pulldown');
+  assert.ok(!exercises.some((e) => e.id.startsWith('tsa-')));
+
+  const untouched = analyzeProfile({ customExercises: {} }, PROGRAM);
+  assert.deepEqual([untouched.exercises, untouched.schemes], [[], []]);
+  assert.ok(untouched.links.every((l) => l.schemeId.startsWith('tsa-scheme-')));
+});
+
+test('a changed original lift gets a scheme of its own, and the original stays as it was', () => {
+  const day = structuredClone(PROGRAM[1].days[1].exercises);
+  day.find((e) => e.name === 'Deadlift').sets = '3';
+  const { schemes, links } = analyzeProfile({ customExercises: { '1-1': day } }, PROGRAM);
+  assert.deepEqual(schemes.map((s) => s.name), ['Deadlift']);
+  assert.equal(links.find((l) => l.exerciseId === 'tsa-ex-deadlift').schemeId, 'scheme-deadlift');
+  assert.equal(originalLibrary(PROGRAM).schemes.find((s) => s.id === 'tsa-scheme-deadlift').weeks[0].sessions[0].groups[0].sets, 4);
+});
+
+test('analysing twice gives the same result and leaves the profile alone', () => {
+  const profile = armwrestlingBlock();
+  const before = structuredClone(profile);
+  assert.deepEqual(analyzeProfile(profile, PROGRAM), analyzeProfile(profile, PROGRAM));
+  assert.deepEqual(profile, before);
+});

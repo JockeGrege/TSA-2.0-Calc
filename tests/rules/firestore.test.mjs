@@ -103,3 +103,17 @@ for (const [who, database] of Object.entries(visitors)) {
     await assertFails(setDoc(doc(db, 'users/owner/profiles/new'), { name: 'New' }));
   });
 }
+
+for (const name of ['exercises', 'schemes', 'equipment']) {
+  test(`only the owner can use their ${name}`, async () => {
+    const path = `users/owner/${name}/one`;
+    await assertSucceeds(setDoc(doc(owner(), path), { name: 'One' }));
+    await assertSucceeds(getDocs(collection(owner(), `users/owner/${name}`)));
+    for (const visitor of Object.values(visitors)) {
+      await assertFails(getDoc(doc(visitor(), path)));
+      await assertFails(getDocs(collection(visitor(), `users/owner/${name}`)));
+      await assertFails(setDoc(doc(visitor(), path), { name: 'Changed' }));
+      await assertFails(deleteDoc(doc(visitor(), path)));
+    }
+  });
+}
