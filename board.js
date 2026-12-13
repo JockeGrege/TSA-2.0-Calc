@@ -1,9 +1,9 @@
 // The board: a full-screen map of a profile's exercises and the progression schemes they follow. Website only;
 // app.js loads this file when the board is opened.
 import {
-  blockWeeks, copyScheme, describeGroup, escapeHtml as esc, METHODS, newScheme, originalLibrary, resolveProfile, ruleText, splitName, testGroup
+  blockWeeks, copyScheme, describeGroup, escapeHtml as esc, METHODS, newScheme, originalLibrary, parseNote, parseNumber, resolveProfile, ruleText, splitName, testGroup
 } from './library.js';
-import { adoptScheme, changesHtml, connectExercises, planWorkouts, renameExercise, undoWorkouts } from './workouts.js';
+import { adoptScheme, changesHtml, connectExercises, planWorkouts, renameExercise, setTarget, undoWorkouts } from './workouts.js';
 import { closeEditor, openEditor, selectName, showWaiting } from './scheme-editor.js';
 
 const CARD_W = 250;
@@ -359,6 +359,66 @@ function setArchived(id, archived) {
 function fillIn(exercise, values) {
   details[exercise.id] = { ...details[exercise.id], ...values };
   app.saveDetails(exercise.id, { name: exercise.name, ...values });
+}
+
+// The targets of one exercise: key -> { value, hint }, with the key of its group in the block. hint: what counts while the
+// person hasn't set one, from the note on the workout card or a back-off's share of the top set.
+function targetsOf(scheme, link) {
+  const result = {};
+  for (const { week, sessions } of blockWeeks(scheme)) {
+    sessions.forEach((session, si) => {
+      let top = null;
+      session.groups.forEach((g, gi) => {
+        const key = `${week}-${si}-${gi}`;
+        const group = { ...g, ...link.overrides[key] };
+        const place = placeOf(link.exerciseId, key);
+        const note = place ? parseNote(lineAt(place).note) : {};
+        const fromTop = group.percentOfTop && top ? Math.round(top * group.percentOfTop * 2) / 2 : null;
+        const fromNote = note.real ?? note.target;
+        const hint = fromTop ?? (fromNote == null ? '' : `${fromNote}${note.onStack && note.real == null ? ' stack' : ''}`);
+        result[key] = { value: group.targetKg ?? '', hint, place, percent: group.percent != null };
+        if (g.kind === 'top') top = group.targetKg ?? note.real;
+      });
+    });
+  }
+  return result;
+}
+const placeOf = (exerciseId, key) => Object.entries(graph.workouts.places).find(([, p]) => p.exerciseId === exerciseId && p.key === key)?.[0];
+function lineAt(place) {
+  const [week, dayIdx, exIdx] = place.split('-').map(Number);
+  return (profile.customExercises?.[`${week}-${dayIdx}`] || app.program[week].days[dayIdx].exercises)[exIdx];
+}
+
+// One at a time: each save starts from the profile as the one before it left it, or the first of two would be lost.
+let targetSaves = Promise.resolve();
+function saveTarget(input) {
+  const { target: key, exercise: exerciseId } = input.dataset;
+  const kg = parseNumber(input.value, 'targetKg') || null;
+  const id = profileId;
+  targetSaves = targetSaves.then(() => storeTarget(id, exerciseId, key, kg)).catch((error) => {
+    console.error(error);
+    app.toast('Could not save the target.');
+  });
+}
+
+async function storeTarget(id, exerciseId, key, kg) {
+  if (id !== profileId) return;
+  const latest = await app.loadProfile(id).catch(() => null);
+  if (id !== profileId) return;
+  const place = placeOf(exerciseId, key);
+  if (!latest || !place) { app.toast('Could not save the target.'); return; }
+  const data = setTarget({ ...latest, links: profile.links }, app.program, ownSchemes, place, kg);
+  app.saveWorkouts(id, data);
+  Object.assign(profile, { customExercises: latest.customExercises, logs: latest.logs }, data);
+  rebuild();
+  // The panel isn't drawn again, so the next field keeps its focus and what's typed in it.
+  if (selected !== exerciseId) return;
+  const targets = targetsOf(schemeOf(exerciseId), graph.links.find((l) => l.exerciseId === exerciseId));
+  root.querySelectorAll('[data-target]').forEach((el) => {
+    const { value, hint } = targets[el.dataset.target] ?? {};
+    el.placeholder = hint || '–';
+    if (el !== document.activeElement) el.value = value;
+  });
 }
 
 // The new name is used in all workouts of this profile. Other profiles keep theirs.
@@ -721,6 +781,7 @@ function build() {
     if (exercise) {
       fillIn(exercise, { note: e.target.value.trim() });
     }
+    if (e.target.matches('[data-target]')) saveTarget(e.target);
     const { setting } = e.target.dataset;
     const edited = graph?.exercises.find((x) => x.id === e.target.dataset.exercise);
     if (!edited) return;
@@ -921,7 +982,7 @@ function selectMany(ids) {
 
 // A note still being written counts as written.
 function leaveNote() {
-  if (document.activeElement?.matches('[data-note], [data-setting="name"]')) document.activeElement.blur();
+  if (document.activeElement?.matches('[data-note], [data-target], [data-setting="name"]')) document.activeElement.blur();
 }
 
 function clearSelection() {
@@ -1083,11 +1144,11 @@ function exerciseDetails(e) {
         ${BLOCKS.map((b) => `<optgroup label="${b.title}">${options(allSchemes().filter((s) => s.category === b.id && (!s.archived || s.id === link.schemeId)))}</optgroup>`).join('')}</select>
       ${goLink(scheme, 'Show it on the board')}
       ${graph.workouts.changes.some((c) => c.exerciseId === e.id) ? '<p class="board-panel-note">The workouts still have the sets from before. Press Update workouts to change them.</p>' : ''}` : '<p>Not used in this profile.</p>'}
-    <h3><label for="board-note">Note</label></h3>
+    <h3><label for="board-note">General note</label></h3>
     <textarea id="board-note" class="board-textarea" data-note="${esc(e.id)}" rows="5" maxlength="4000" placeholder="Setup, cues, anything to remember">${esc(details?.[e.id]?.note ?? e.instructions)}</textarea>
-    <p class="board-panel-note">The same in every profile with this exercise.</p>
+    <p class="board-panel-note">The same in every profile with this exercise. Weights go in the table below.</p>
     ${scheme ? `<h3>Weeks</h3>${weekTable(scheme, link)}` : ''}
-    ${link?.plannedBasis === 'displayed' && Object.keys(link.planned).length ? '<p class="board-panel-note">These are weights read off the machine, not the real weight.</p>' : ''}
+    ${scheme ? '<p class="board-panel-note">Targets are real weights, for this exercise only. A grey one comes from the note on that workout card, or from the top set. Type a weight to set your own.</p>' : ''}
     <h3>Logging</h3>
     <label class="board-check"><input type="checkbox" data-exercise="${esc(e.id)}" data-setting="sides" ${e.sides === 'each' ? 'checked' : ''} /> Left and right arm separately</label>
     <p class="board-panel-note">The workouts don't have separate fields for this yet.</p>`;
@@ -1115,23 +1176,30 @@ function schemeDetails(s) {
 
 const KINDS = { top: 'Top set', backoff: 'Back-off', work: '', test: 'Max test' };
 
-// With a link: that exercise's own rep ranges and planned weights.
+// With a link: that exercise's own values, and a field for each target.
 function weekTable(scheme, link = null) {
-  const withKg = link && Object.keys(link.planned).length > 0;
+  const targets = link && targetsOf(scheme, link);
+  const withKg = link || scheme.weeks.some((w) => w.sessions.some((s) => s.groups.some((g) => g.targetKg != null)));
+  const targetCell = (g, week, key) => {
+    if (!withKg) return '';
+    const { value, hint, place, percent } = targets?.[key] ?? { value: g.targetKg ?? '' };
+    // A percentage of the 1RM decides the weight by itself. Without a place it isn't in the workouts yet.
+    if (!place || (percent && value === '')) return `<td class="board-kg">${value === '' ? '' : `${value} kg`}</td>`;
+    return `<td class="board-kg"><input data-target="${key}" data-exercise="${esc(link.exerciseId)}" inputmode="decimal" value="${value}" placeholder="${esc(hint || '–')}" aria-label="Week ${week}, target in real kg" autocomplete="off" /></td>`;
+  };
   const rows = blockWeeks(scheme).map((w) => {
-    if (w.repeats && !Object.keys(link?.overrides ?? {}).some((key) => key.startsWith(`${w.week}-`))) return `<tbody class="is-again"><tr><th>${w.week}</th><td>Same as week ${w.repeats}</td>${withKg ? '<td></td>' : ''}</tr></tbody>`;
+    if (w.repeats && !link) return `<tbody class="is-again"><tr><th>${w.week}</th><td>Same as week ${w.repeats}</td>${withKg ? '<td></td>' : ''}</tr></tbody>`;
     const lines = w.sessions.flatMap((s, si) => s.groups.map((g, gi) => {
       const key = `${w.week}-${si}-${gi}`;
       const day = w.sessions.length > 1 && gi === 0 ? `<b>Day ${s.day}</b>` : '';
       const kind = KINDS[g.kind] ? `<small>${KINDS[g.kind]}</small>` : '';
       return `<tr>${si + gi === 0 ? `<th rowspan="${w.sessions.reduce((n, x) => n + x.groups.length, 0)}">${w.week}</th>` : ''}
-        <td>${day}${kind}${esc(describeGroup({ ...g, ...link?.overrides[key] }))}</td>
-        ${withKg ? `<td class="board-kg">${link.planned[key] != null ? `${link.planned[key]} kg` : ''}</td>` : ''}</tr>`;
+        <td>${day}${kind}${esc(describeGroup({ ...g, ...link?.overrides[key], targetKg: null }))}</td>${targetCell(g, w.week, key)}</tr>`;
     }));
     const remarks = w.sessions.filter((s) => s.note).map((s) => `<tr><td></td><td colspan="2" class="board-text">${esc(s.note)}</td></tr>`);
     return `<tbody>${lines.join('')}${remarks.join('')}</tbody>`;
   });
-  return `<table class="board-weeks"><thead><tr><th>Week</th><th>Sets</th>${withKg ? '<th class="board-kg">Planned</th>' : ''}</tr></thead>${rows.join('')}</table>`;
+  return `<table class="board-weeks"><thead><tr><th>Week</th><th>Sets</th>${withKg ? '<th class="board-kg">Target, real kg</th>' : ''}</tr></thead>${rows.join('')}</table>`;
 }
 
 // ========== MOVING AROUND ==========

@@ -272,6 +272,23 @@ export function keepOwn(progression, links, line, newId = uuid) {
   return { links: result.links, schemes: result.isNew ? [result.scheme] : [] };
 }
 
+// A target typed for one exercise on one day: for this exercise only, and in its workout at once. null takes it out, which
+// brings back the progression's. Returns what to save in the profile.
+export function setTarget(profile, program, ownSchemes, place, targetKg) {
+  const [week, dayIdx, exIdx] = place.split('-').map(Number);
+  const { place: at, resolved, scheme } = progressionOf(profile, program, ownSchemes, week, dayIdx, exIdx);
+  const group = groupAt(scheme, at.source);
+  const key = dayKey(week, dayIdx);
+  const lines = profile.customExercises?.[key] || program[week].days[dayIdx].exercises;
+  const line = { ...lines[exIdx], targetKg: targetKg ?? group.targetKg ?? null };
+  const data = { customExercises: { ...profile.customExercises, [key]: lines.with(exIdx, line) } };
+  if (!resolved.links.find((l) => l.exerciseId === at.exerciseId).chosen) return data;
+  const choice = profile.links[at.exerciseId];
+  const { targetKg: _, ...rest } = choice.own?.[at.key] || {};
+  const own = { ...choice.own, [at.key]: { ...rest, ...(targetKg == null ? {} : ownValues(group, { targetKg })) } };
+  return { ...data, links: { ...profile.links, [at.exerciseId]: { ...choice, own } } };
+}
+
 // The line's new sets go into the progression, for every exercise that follows it.
 export function changeProgression(progression, links, line, newId = uuid) {
   const { place } = progression;

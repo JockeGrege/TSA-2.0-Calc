@@ -92,15 +92,12 @@ test('armwrestling exercises are grouped by their actual progression', () => {
   assert.deepEqual([cupping.method, cupping.rules], ['double', holds.rules]);
 });
 
-test('each exercise keeps its own rep ranges, planned weights and left/right setting', () => {
+test('each exercise keeps its own rep ranges and left/right setting', () => {
   const { exercises, links } = analyzeProfile(armwrestlingBlock(), PROGRAM);
   const link = (id) => links.find((l) => l.exerciseId === id);
   assert.deepEqual(link('ex-aw-rising').overrides['1-0-0'].reps, { min: 8, max: 12 });
   assert.equal(link('ex-aw-rising').overrides['5-0-0'], undefined); // the same in both
   assert.deepEqual(link('ex-aw-pronation').overrides, {});
-  assert.equal(link('ex-aw-pronation').planned['3-0-0'], 13);
-  assert.equal(link('ex-aw-back-pressure').plannedBasis, 'displayed');
-  assert.equal(link('ex-aw-supination').plannedBasis, 'unknown');
   assert.equal(exercises.find((e) => e.id === 'ex-aw-rising').sides, 'each');
   assert.equal(exercises.find((e) => e.id === 'ex-aw-ez-curl').sides, 'both');
 });
@@ -198,8 +195,6 @@ test('after editing a worked-out scheme, an exercise keeps its own rep ranges un
   assert.deepEqual(rising.overrides['1-0-0'].reps, { min: 8, max: 12 });
   assert.deepEqual(rising.overrides['2-0-0'].reps, { min: 8, max: 12 });
   assert.equal(rising.overrides['3-0-0'], undefined);
-  assert.equal(rising.planned['2-0-0'], undefined); // planned for other sets than these
-  assert.equal(rising.planned['3-0-0'], 13);
   assert.ok(!schemes.some((s) => s.id === from)); // replaced by the edited one
 });
 

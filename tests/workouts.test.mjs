@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { buildGraph } from '../board.js';
 import { analyzeProfile, choiceFor, copyScheme, newScheme } from '../library.js';
-import { changeProgression, connectExercises, describeLine, keepOwn, planWorkouts, progressionOf, renameExercise, resolveProfile, undoWorkouts } from '../workouts.js';
+import { changeProgression, connectExercises, describeLine, keepOwn, planWorkouts, progressionOf, renameExercise, resolveProfile, setTarget, undoWorkouts } from '../workouts.js';
 
 const PROGRAM = JSON.parse(readFileSync(new URL('../program_data.json', import.meta.url), 'utf8'));
 const line = (name, sets, reps, rpe, note = '') => ({ name, sets: String(sets), reps, intensity: `RPE ${rpe}`, type: 'rpe', rpe, percent: null, lift: null, trackedId: null, note });
@@ -228,4 +228,16 @@ test('a renamed exercise keeps its progression, place, logs and the other exerci
 test('an exercise cannot get an empty name or that of another one', () => {
   for (const name of ['  ', 'aw rising', 'Competition Squat', 'Squat']) assert.ok(renameExercise(block(), PROGRAM, [], ID, name).error, name);
   same(renameExercise(block(), PROGRAM, [], ID, CURL).id, ID); // the same name: nothing changes
+});
+
+test('a target typed on the board goes to that workout only, and clearing it brings back the progression one', () => {
+  const plain = block();
+  same(setTarget(plain, PROGRAM, [], '1-0-1', 30).links, undefined); // still what the program gives
+  const { profile, ownSchemes, plan } = edited(plain, (s) => { s.weeks[0].sessions[0].groups[0].rpe = 9; });
+  const typed = { ...profile, ...setTarget(profile, PROGRAM, ownSchemes, '1-0-1', 30) };
+  same([typed.customExercises['1-0'][1].targetKg, typed.customExercises['3-0'][1].targetKg], [30, undefined]);
+  same(plan(typed).changes.map((c) => describeLine(c.after)), ['1×5-6 @ RPE 9, 30 kg']); // an edit that waits isn't lost
+  ownSchemes[0].weeks[0].sessions[0].groups[0].targetKg = 25;
+  const cleared = { ...typed, ...setTarget(typed, PROGRAM, ownSchemes, '1-0-1', null) };
+  assert.equal(cleared.customExercises['1-0'][1].targetKg, 25);
 });

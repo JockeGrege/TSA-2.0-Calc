@@ -9,8 +9,8 @@
 //   Own schemes also have: locked, archived, repeat (start over until the block is full) and note, and from: the worked-out scheme it
 //   started as. A session can have a note too.
 //   In a group and in a workout line, targetKg is the real weight, never a machine's stack.
-// link:     { exerciseId, schemeId, overrides, planned, plannedBasis }
-//   overrides: what this exercise does differently, such as { reps } or { rpe, targetKg }. It and planned are keyed "week-session-group" (session and group counted from 0).
+// link:     { exerciseId, schemeId, overrides }
+//   overrides: what this exercise does differently, such as { reps } or { rpe, targetKg }. Keyed "week-session-group" (session and group counted from 0).
 
 export const SCHEMA_VERSION = 1;
 const ORIGINAL = 'original';
@@ -65,6 +65,7 @@ export function parseNote(note) {
   const add = text.match(/Add (\d+(?:\.\d+)?)(?:\s*-\s*(\d+(?:\.\d+)?))? kg when (all sets|the top set)/i);
   return {
     target: num(/^Target (\d+(?:\.\d+)?) kg/i),
+    real: num(/^Target [\d.]+ kg[^(]*\(~?([\d.]+) kg real\)/i), // what that weight on a machine really is
     onStack: /\bstack\b/i.test(text),
     maxRpe: num(/cap RPE (\d+(?:\.\d+)?)/i),
     increment: add ? { min: Number(add[1]), max: Number(add[2] ?? add[1]) } : null,
@@ -138,12 +139,12 @@ export function originalLibrary(program) {
     const same = schemes.find((s) => signature(s.weeks) === signature(weeks));
     if (same) {
       same.name += ` / ${name}`;
-      links.push({ exerciseId, schemeId: same.id, overrides: {}, planned: {}, plannedBasis: null });
+      links.push({ exerciseId, schemeId: same.id, overrides: {} });
       continue;
     }
     const id = `tsa-scheme-${slug(name)}`;
     schemes.push({ id, name: `TSA ${name}`, category: ORIGINAL, method: methodOf(weeks), rules: null, weeks });
-    links.push({ exerciseId, schemeId: id, overrides: {}, planned: {}, plannedBasis: null });
+    links.push({ exerciseId, schemeId: id, overrides: {} });
   }
   return { exercises, schemes, links };
 }
@@ -196,13 +197,7 @@ export function analyzeProfile(profile, program) {
         sides: entries.some((e) => e.note.eachSide) || /\b(left|right) arm first\b/i.test(name) ? 'each' : 'both'
       });
     }
-    const planned = {};
-    entries.forEach(({ key, note }) => { if (note.target != null) planned[key] = note.target; });
-    const link = {
-      exerciseId, schemeId: null, overrides: {}, planned,
-      // A weight read off a machine isn't the real weight until that machine has been measured.
-      plannedBasis: !Object.keys(planned).length ? null : entries.some((e) => e.note.onStack) ? 'displayed' : 'unknown'
-    };
+    const link = { exerciseId, schemeId: null, overrides: {} };
     entries.forEach(({ key, ex }) => { if (ex.targetKg != null) link.overrides[key] = { targetKg: ex.targetKg }; });
     links.push(link);
 
@@ -260,8 +255,7 @@ function differentReps(base, weeks) {
 // ========== A PROFILE'S OWN CHOICES ==========
 // stored: the profile's links field, { exerciseId: { schemeId, own } }, for exercises the person connected to another
 // scheme than the one their program gives. own: what the exercise does differently, see ownValues(). An own scheme that started
-// as a worked-out one has that one's id in "from". The planned weights in the workouts' notes still count in the weeks that
-// have the same shape as in the workouts.
+// as a worked-out one has that one's id in "from".
 // A scheme that no longer exists is ignored, which takes the exercise back to what its program gives.
 export function applyChoices(found, stored, available) {
   const links = found.links.map((link) => {
@@ -276,13 +270,7 @@ export function applyChoices(found, stored, available) {
       const valid = Object.entries(fields).filter(([name, { base }]) => current && stable(current[name] ?? null) === stable(base));
       if (valid.length) overrides[key] = Object.fromEntries(valid.map(([name, { own }]) => [name, own]));
     }
-    const source = found.schemes.find((s) => s.id === link.schemeId);
-    const shape = (s, week) => signature(s.weeks.filter((w) => w.week === week), { withReps: false });
-    const planned = !source ? {} : Object.fromEntries(Object.entries(link.planned).filter(([key]) => {
-      const week = Number(key.split('-')[0]);
-      return shape(source, week) === shape(scheme, week);
-    }));
-    return { exerciseId: link.exerciseId, schemeId: scheme.id, overrides, planned, plannedBasis: link.plannedBasis, chosen: true };
+    return { exerciseId: link.exerciseId, schemeId: scheme.id, overrides, chosen: true };
   });
   const used = new Set(links.map((l) => l.schemeId));
   return { exercises: found.exercises, schemes: found.schemes.filter((s) => used.has(s.id)), links };
