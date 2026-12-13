@@ -177,16 +177,29 @@ function showEditor() {
     onWorkouts: () => reviewWorkouts(editing),
     waiting: () => waitingWorkouts((c) => graph.links.some((l) => l.exerciseId === c.exerciseId && l.schemeId === editing)),
     onDelete: (gone) => {
-      ownSchemes = ownSchemes.filter((s) => s.id !== gone.id);
-      app.deleteScheme(gone.id);
-      rebuild();
+      removeScheme(gone);
       editing = null;
       showEditor();
-      app.toast(`Deleted ${gone.name}`, 5000, { label: 'Undo', run: () => restoreScheme(gone) });
     },
     confirmDelete: askToDelete,
     onBack: () => app.onClose()
   });
+}
+
+function removeScheme(gone) {
+  ownSchemes = ownSchemes.filter((s) => s.id !== gone.id);
+  app.deleteScheme(gone.id);
+  rebuild();
+  app.toast(`Deleted ${gone.name}`, 5000, { label: 'Undo', run: () => restoreScheme(gone) });
+}
+
+async function deleteFromBoard(id) {
+  const scheme = ownSchemes.find((s) => s.id === id);
+  const from = profileId;
+  if (!scheme || scheme.locked || !(await askToDelete(scheme)) || from !== profileId || !isOwn(id)) return;
+  removeScheme(scheme);
+  select(null);
+  draw();
 }
 
 function askToDelete(scheme) {
@@ -697,6 +710,7 @@ function build() {
     if (e.target.closest('[data-edit]')) openProgressions(selected);
     if (e.target.closest('[data-copy]')) copyAndEdit(scheme);
     if (e.target.closest('[data-lock]')) toggleLock(scheme);
+    if (e.target.closest('[data-delete]')) deleteFromBoard(selected);
     const swatch = e.target.closest('[data-color]');
     if (swatch) setColor(swatch.closest('[data-color-for]').dataset.colorFor, swatch.dataset.color);
   });
@@ -962,7 +976,8 @@ function menuFor(id, point) {
       { label: original || scheme.locked ? 'Open' : 'Edit', run: () => openProgressions(id) },
       { label: 'Copy and edit', run: () => copyAndEdit(scheme) },
       !original && { label: scheme.locked ? 'Unlock' : 'Lock', run: () => toggleLock(scheme) },
-      isOwn(id) && (scheme.archived || scheme.unused) && { label: scheme.archived ? 'Bring back from the archive' : 'Archive', run: () => setArchived(id, !scheme.archived) }
+      isOwn(id) && (scheme.archived || scheme.unused) && { label: scheme.archived ? 'Bring back from the archive' : 'Archive', run: () => setArchived(id, !scheme.archived) },
+      isOwn(id) && !scheme.locked && { label: 'Delete', run: () => deleteFromBoard(id) }
     ];
   }
   const ids = exercisesAmong(chosen.has(id) ? [...chosen] : [id]);
@@ -1085,8 +1100,10 @@ function schemeDetails(s) {
     <div class="board-actions">
       ${own ? `<button class="btn btn-primary" data-edit>${s.locked ? 'Open' : 'Edit'}</button>` : ''}
       <button class="btn ${own ? 'btn-secondary' : 'btn-primary'}" data-copy>Copy and edit</button>
-      ${own ? `<button class="btn btn-secondary" data-lock>${s.locked ? 'Unlock' : 'Lock'}</button>` : ''}
+      ${own ? `<button class="btn btn-secondary" data-lock>${s.locked ? 'Unlock' : 'Lock'}</button>
+      <button class="btn btn-danger" data-delete ${isOwn(s.id) && !s.locked ? '' : 'disabled'}>Delete</button>` : ''}
     </div>
+    ${own && !isOwn(s.id) ? "<p class=\"board-panel-note\">It comes from your workouts, so it can't be deleted while exercises follow it. Connect them to another progression first.</p>" : ''}
     <h3>Method</h3><p>${METHODS[s.method]}</p>
     ${s.rules ? `<p>${ruleText(s.rules)}</p>` : ''}
     ${s.note ? `<p class="board-text">${esc(s.note)}</p>` : ''}

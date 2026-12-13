@@ -128,7 +128,7 @@ body.board-open { overflow: hidden; }
 .board-legend:hover { border-color: var(--accent); }
 .board-legend span { display: flex; align-items: center; gap: 7px; }
 .board-legend i { width: 11px; height: 11px; border-radius: 3px; }
-.board-actions { display: flex; gap: 8px; margin-top: 14px; }
+.board-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .board-swatches { display: flex; flex-wrap: wrap; gap: 8px; }
 .board-swatches button[title] { width: 28px; height: 28px; border: 0; border-radius: 50%; cursor: pointer; }
 .board-swatches .is-current { box-shadow: 0 0 0 2px var(--bg-card), 0 0 0 4px var(--text); }
