@@ -2,18 +2,36 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
     match /users/{uid} {
-      allow read, write: if request.auth != null && request.auth.uid == uid;
+      allow read, write: if isOwner(uid);
 
       match /profiles/{profileId} {
-        allow read: if request.auth != null &&
-          (request.auth.uid == uid || request.auth.token.email in resource.data.get('viewerEmails', []));
-        allow write: if request.auth != null && request.auth.uid == uid;
+        allow read, write: if isOwner(uid);
       }
 
       match /blueprints/{blueprintId} {
-        allow read, write: if request.auth != null && request.auth.uid == uid;
+        allow read, write: if isOwner(uid);
       }
+    }
+
+    // Link sharing: a read-only copy of a profile, named by the random code in the link. Anyone with the code can open
+    // it, signed in or not, but only while it is the profile's current code: turning sharing off, or on again with a
+    // new code, ends the old link even if its copy were left behind. Only "get", never "list", so copies can't be
+    // searched for.
+    match /shares/{code} {
+      function isCurrent() {
+        return get(/databases/$(database)/documents/users/$(resource.data.ownerUid)/profiles/$(resource.data.profileId)).data.shareCode == code;
+      }
+      allow get: if isCurrent();
+      allow create: if isOwner(request.resource.data.ownerUid);
+      allow update: if isOwner(resource.data.ownerUid)
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.profileId == resource.data.profileId;
+      allow delete: if request.auth != null && (resource == null || isOwner(resource.data.ownerUid));
     }
   }
 }

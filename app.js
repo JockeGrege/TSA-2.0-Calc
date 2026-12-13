@@ -4,7 +4,7 @@
  */
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
-const APP_VERSION = '1.4.1';
+const APP_VERSION = '1.5.0';
 // True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
 const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const HEADER_BRAND = '<span class="header-brand" role="img" aria-label="Anvil"></span>';
@@ -154,10 +154,10 @@ const state = {
   userDocUnsubscribe: null, // live account settings (theme)
   syncStatus: 'synced', // 'synced' | 'syncing' | 'offline' | 'error'
 
-  // Read-only coach view: set when opening a ?shareUid=&shareProfile= link.
+  // Read-only coach view: set when opening a ?share=CODE link.
   // While set, we never write - we're viewing someone else's profile, not our own.
   readOnly: false,
-  sharedView: null // { uid, profileId, ownerName } or null
+  sharedView: null // { code, profileName, problem: null | 'not-shared' | 'connection' } or null
 };
 
 // ========== PERSISTENCE ==========
@@ -169,6 +169,7 @@ let pendingSave = null;
 let saveEpoch = 0; // numbers the saves, so only the latest one's confirmation changes the sync indicator
 
 function saveState() {
+  if (state.readOnly) return; // someone else's profile: never store it as this person's own
   const toSave = {
     maxes: state.maxes,
     rounding: state.rounding,
@@ -642,7 +643,7 @@ function showProgressPointDetail(key, week) {
   if (week === 0) {
     body = `
       <p>This is your Setup baseline${point ? ` — estimated 1RM ${point.value}.` : '.'}</p>
-      <button class="btn btn-secondary btn-block mt-4" onclick="closeModal();goSetup();">Go to Setup</button>
+      ${state.readOnly ? '' : '<button class="btn btn-secondary btn-block mt-4" onclick="closeModal();goSetup();">Go to Setup</button>'}
     `;
   } else if (!point) {
     body = `<p>Nothing logged for ${escapeHtml(candidate.label)} in Week ${week}.</p>`;
@@ -864,7 +865,14 @@ function render() {
     return;
   }
 
-  if (!state.user) state.view = 'auth';
+  if (state.sharedView?.problem) {
+    [btnBack, btnHome, btnSetup, btnProfile, headerTools, syncIndicator, bottomNav, sharedBanner].forEach((el) => el.classList.add('hidden'));
+    headerTitle.innerHTML = HEADER_BRAND;
+    renderSharedProfileProblem();
+    return;
+  }
+
+  if (!state.user && !state.sharedView) state.view = 'auth';
 
   updateE1RMs();
   appEl.classList.toggle('wide-view', state.view === 'table' || state.view === 'progress');
@@ -961,8 +969,10 @@ function renderHome() {
     } else {
       html += `
         <div class="card">
-          <p style="color:var(--text-muted);margin-bottom:12px;">Enter your recent heavy singles or low-rep sets to calculate training loads.</p>
-          <button class="btn btn-primary btn-block" onclick="goSetup()">Set Up Maxes →</button>
+          ${state.readOnly
+            ? '<p style="color:var(--text-muted);">No maxes entered yet.</p>'
+            : `<p style="color:var(--text-muted);margin-bottom:12px;">Enter your recent heavy singles or low-rep sets to calculate training loads.</p>
+          <button class="btn btn-primary btn-block" onclick="goSetup()">Set Up Maxes →</button>`}
         </div>
       `;
     }
@@ -1419,11 +1429,12 @@ function renderProfileRow(p) {
         <div class="week-info week-info-flex">
           <h3>${escapeHtml(p.name)}</h3>
           ${active ? '<span class="badge badge-accent">Active</span>' : ''}
+          ${p.shareCode ? '<span class="badge badge-muted">Shared</span>' : ''}
         </div>
         <button class="btn-icon" style="width:32px;height:32px;flex:none;" onclick="event.stopPropagation();openRenameProfileModal('${p.id}')" title="Rename">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
         </button>
-        <button class="btn-icon" style="width:32px;height:32px;flex:none;" onclick="event.stopPropagation();openShareModal('${p.id}')" title="Share (read-only)">
+        <button class="btn-icon" style="width:32px;height:32px;flex:none;" onclick="event.stopPropagation();openShareModal('${p.id}')" title="Share with a link (read-only)">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
         </button>
         <div class="profile-menu-wrap">
@@ -2217,7 +2228,12 @@ async function openShareModal(profileId) {
   if (!p) return;
   try {
     const data = await window.Firebase.loadProfileData(state.user.uid, profileId);
-    beginInfoModal({ mode: 'share-profile', profileId, emails: (data && data.viewerEmails) || [] }, `Share "${p.name}"`);
+    beginInfoModal({
+      mode: 'share-profile',
+      profileId,
+      shareCode: data?.shareCode || null,
+      wasSharedByEmail: !!data?.viewerEmails?.length
+    }, `Share "${p.name}"`);
     renderShareModalBody();
     openModalOverlay();
   } catch (e) {
@@ -2227,82 +2243,56 @@ async function openShareModal(profileId) {
 }
 
 function renderShareModalBody() {
-  const { emails } = state.editing;
+  const { shareCode, wasSharedByEmail } = state.editing;
   document.getElementById('modal-body').innerHTML = `
-    <p class="note" style="margin-bottom:12px;">Anyone below can view this profile's maxes and logs read-only, once they sign in with a matching email. They can't edit anything.</p>
-    <div class="form-group">
-      <label>Coach emails</label>
-      <div class="plate-list">
-        ${emails.length === 0 ? '<p class="note">No one has view access yet.</p>' : emails.map((email, idx) => `
-          <div class="plate-list-row">
-            <span>${escapeHtml(email)}</span>
-            <button class="btn-icon" style="width:28px;height:28px;flex:none;" onclick="removeViewerEmail(${idx})" title="Remove">&times;</button>
-          </div>
-        `).join('')}
-      </div>
-    </div>
-    <div class="form-group">
-      <label>Add a coach's email</label>
-      <div class="form-row">
-        <input type="email" id="share-email-input" placeholder="coach@example.com" />
-        <button class="btn btn-secondary" onclick="addViewerEmail()">Add</button>
-      </div>
-    </div>
-    <div class="form-group">
-      <label>Share link</label>
-      <button class="btn btn-secondary btn-block" onclick="copyShareLink()" ${emails.length === 0 ? 'disabled' : ''}>Copy Link</button>
-      ${emails.length === 0 ? '<p class="note" style="margin-top:6px;">Add a coach\'s email above first — the link only works for people listed here.</p>' : ''}
-    </div>
+    ${wasSharedByEmail ? '<p class="note" style="margin-bottom:12px;">This profile was shared with a coach by email. That has been replaced by link sharing: turn it on below and send your coach the new link. They no longer need to sign in.</p>' : ''}
+    <label class="unlimited-toggle">
+      <input type="checkbox" id="link-sharing-input" ${shareCode ? 'checked' : ''} onchange="setLinkSharingHandler(this.checked)" />
+      <span>Anyone with the link can view</span>
+    </label>
+    <p class="note" style="margin:12px 0;">They see everything in this profile, including maxes, logs and notes, but can't change anything. No account needed. Your other profiles stay private.</p>
+    <button class="btn btn-primary btn-block" onclick="copyShareLink()" ${shareCode ? '' : 'disabled'}>${IS_NATIVE ? 'Share Link' : 'Copy Link'}</button>
+    <p class="note" style="margin-top:12px;">The link can be forwarded. Turning sharing off stops it working for good; turning it on again creates a new link.</p>
   `;
 }
 
-async function addViewerEmail() {
-  const input = document.getElementById('share-email-input');
-  const email = input.value.trim().toLowerCase();
-  if (!email || !email.includes('@')) {
-    showToast('Enter a valid email');
-    return;
-  }
-  if (state.editing.emails.includes(email)) {
-    showToast('Already shared with that email');
-    return;
-  }
-  state.editing.emails.push(email);
+async function setLinkSharingHandler(on) {
+  const editing = state.editing;
+  document.getElementById('link-sharing-input').disabled = true; // until it's done; the window is redrawn then
   try {
-    await window.Firebase.setViewerEmails(state.user.uid, state.editing.profileId, state.editing.emails);
-    renderShareModalBody();
-    showToast('Shared with ' + email);
+    flushPendingSave(); // so the shared copy starts with the latest edit
+    editing.shareCode = await window.Firebase.setLinkSharing(state.user.uid, editing.profileId, on);
+    editing.wasSharedByEmail = false;
+    const p = state.profiles.find((x) => x.id === editing.profileId);
+    if (p) p.shareCode = editing.shareCode;
+    if (navigator.onLine) showToast(on ? 'Sharing is on, with a new link' : 'Sharing is off. The link no longer works.');
+    else showToast(`You're offline. Sharing turns ${on ? 'on' : 'off'} when you're back online.`, 4000);
+    if (state.view === 'profiles') render();
   } catch (e) {
-    console.error('Failed to add viewer email', e);
-    state.editing.emails.pop();
-    renderShareModalBody();
-    showToast('Could not share with that email. Please try again.');
+    console.error('Failed to change link sharing', e);
+    showToast('Could not change sharing. Please try again.');
   }
-}
-
-async function removeViewerEmail(idx) {
-  const [removed] = state.editing.emails.splice(idx, 1);
-  try {
-    await window.Firebase.setViewerEmails(state.user.uid, state.editing.profileId, state.editing.emails);
-    renderShareModalBody();
-  } catch (e) {
-    console.error('Failed to remove viewer email', e);
-    state.editing.emails.splice(idx, 0, removed);
-    renderShareModalBody();
-    showToast('Could not remove that email. Please try again.');
-  }
+  if (state.editing === editing) renderShareModalBody();
 }
 
 // The public website, where share links must point. Inside the Android app the page's own address is
 // https://localhost/, which only exists on the phone itself.
 const WEB_APP_URL = 'https://jockegrege.github.io/TSA-2.0-Calc/';
 
-function copyShareLink() {
+async function copyShareLink() {
   const base = IS_NATIVE ? WEB_APP_URL : `${location.origin}${location.pathname}`;
-  const link = `${base}?shareUid=${state.user.uid}&shareProfile=${state.editing.profileId}`;
+  const link = `${base}?share=${state.editing.shareCode}`;
+  if (IS_NATIVE) {
+    try {
+      await nativePlugins().Share.share({ url: link, dialogTitle: 'Share profile link' });
+    } catch (e) {
+      if (!/cancel/i.test(e?.message || '')) showToast(link, 6000);
+    }
+    return;
+  }
   navigator.clipboard.writeText(link).then(
     () => showToast('Link copied'),
-    () => showToast(link)
+    () => showToast(link, 6000)
   );
 }
 
@@ -3300,25 +3290,21 @@ function refreshProfileListInBackground(uid) {
     .catch((e) => console.warn('Background profile list refresh failed', e));
 }
 
+// Opens the profile a share link points to. Works signed in or not.
 async function loadSharedProfileContext() {
-  const { uid, profileId } = state.sharedView;
+  const { code } = state.sharedView;
+  stopWatchingProfile();
+  state.readOnly = true;
+  state.sharedView.problem = null;
   try {
-    const data = await window.Firebase.loadProfileData(uid, profileId);
-    if (!data) throw new Error('Shared profile not found');
+    const data = (code ? await window.Firebase.loadSharedProfile(code) : null);
+    if (!data) throw Object.assign(new Error('Shared profile not found'), { code: 'permission-denied' });
+    state.view = 'home';
     applySharedProfileData(data);
-    state.readOnly = true;
-    stopWatchingProfile();
-    state.profileUnsubscribe = window.Firebase.watchCurrentProfile(uid, profileId, applySharedProfileData);
-    if (state.view === 'auth') {
-      state.view = 'home';
-      state.viewHistory = [];
-    }
+    state.profileUnsubscribe = window.Firebase.watchSharedProfile(code, applySharedProfileData, showSharedProfileProblem);
   } catch (e) {
     console.warn('Could not load shared profile', e);
-    state.sharedView = null;
-    state.readOnly = false;
-    showToast("Couldn't open that shared profile - check the link or ask for a new one");
-    await loadUserProfileContext(state.user.uid);
+    showSharedProfileProblem(e);
   }
 }
 
@@ -3328,12 +3314,32 @@ function applySharedProfileData(data) {
   render();
 }
 
+// The server refuses the same way for a wrong link and for sharing that is (or was just) turned off.
+function showSharedProfileProblem(e) {
+  stopWatchingProfile();
+  state.sharedView.problem = e?.code === 'permission-denied' ? 'not-shared' : 'connection';
+  applyProfileData({}); // don't keep the profile around once access has ended
+  performCloseModal();
+  render();
+}
+
+function renderSharedProfileProblem() {
+  const notShared = state.sharedView.problem === 'not-shared';
+  mainEl.innerHTML = `
+    <div class="empty-state">
+      <p>${notShared ? "This profile isn't shared" : "Couldn't load the shared profile"}</p>
+      <p class="note mt-2">${notShared ? 'The link may be wrong, or its owner has turned sharing off. Ask them for a new link.' : 'Check your connection and try again.'}</p>
+      ${notShared ? '' : '<button class="btn btn-primary mt-4" onclick="location.reload()">Try Again</button>'}
+      <button class="btn btn-secondary mt-4" onclick="exitSharedView()">${state.user ? 'Go to My Profiles' : 'Go to Anvil'}</button>
+    </div>
+  `;
+}
+
+// Starts over without the share link: nothing of the shared profile stays behind, and the app opens the person's
+// own Home, or the sign-in screen.
 function exitSharedView() {
   stopWatchingProfile();
-  state.sharedView = null;
-  state.readOnly = false;
-  history.replaceState(null, '', location.pathname);
-  loadUserProfileContext(state.user.uid).then(render);
+  location.replace(location.pathname);
 }
 
 async function init() {
@@ -3348,10 +3354,10 @@ async function init() {
   }
 
   const shareParams = new URLSearchParams(location.search);
-  const shareUid = shareParams.get('shareUid');
-  const shareProfile = shareParams.get('shareProfile');
-  if (shareUid && shareProfile) {
-    state.sharedView = { uid: shareUid, profileId: shareProfile, profileName: '' };
+  if (shareParams.has('share')) {
+    state.sharedView = { code: shareParams.get('share'), profileName: '' };
+  } else if (shareParams.has('shareUid')) {
+    state.sharedView = { code: null, profileName: '' }; // a link from before 1.5.0: explain that it has ended
   }
 
   render();
@@ -3368,7 +3374,7 @@ async function init() {
     state.authError = '';
 
     try {
-      if (user && state.sharedView) {
+      if (state.sharedView) {
         await loadSharedProfileContext();
       } else if (user) {
         await loadUserProfileContext(user.uid);

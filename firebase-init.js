@@ -27,6 +27,8 @@ import {
   getDocs,
   getDocsFromCache,
   deleteDoc,
+  updateDoc,
+  writeBatch,
   onSnapshot,
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-firestore.js";
@@ -81,7 +83,7 @@ const DEFAULT_PROFILE_DATA = {
   trackSbd: true,
   weekTitles: {},
   hidden: false,
-  viewerEmails: [],
+  shareCode: null,
   plateSettings: {
     barbellKg: 20,
     barbellLb: 45,
@@ -224,7 +226,7 @@ async function listProfiles(uid, { preferCache = false } = {}) {
   // An empty list never counts as usable: every account has at least one profile.
   if (!snap || snap.empty) snap = await readDocs(profilesCollectionRef(uid), { allowEmpty: false });
   const profiles = [];
-  snap.forEach((d) => profiles.push({ id: d.id, name: d.data().name || "Untitled", hidden: !!d.data().hidden }));
+  snap.forEach((d) => profiles.push({ id: d.id, name: d.data().name || "Untitled", hidden: !!d.data().hidden, shareCode: rememberShareCode(d) }));
   return profiles;
 }
 
@@ -243,6 +245,7 @@ async function createProfile(uid, name, seedData) {
 
 async function renameProfile(uid, profileId, name) {
   applyLocally(setDoc(profileDocRef(uid, profileId), { name, updatedAt: serverTimestamp() }, { merge: true }), "the profile name");
+  updateSharedCopy(profileId, { name });
 }
 
 async function setProfileHidden(uid, profileId, hidden) {
@@ -250,7 +253,10 @@ async function setProfileHidden(uid, profileId, hidden) {
 }
 
 async function deleteProfile(uid, profileId) {
+  const code = shareCodes.get(profileId);
   applyLocally(deleteDoc(profileDocRef(uid, profileId)), "the profile deletion");
+  if (code) deleteDoc(shareDocRef(code)).catch((e) => console.warn("Removing the shared copy failed", e));
+  shareCodes.delete(profileId);
 }
 
 async function loadProfileData(uid, profileId) {
@@ -271,6 +277,7 @@ async function saveProfileData(uid, profileId, data, { waitForServer = true } = 
     { ...data, updatedAt: serverTimestamp() },
     { mergeFields: [...Object.keys(data), 'updatedAt'] }
   );
+  updateSharedCopy(profileId, data);
   if (!waitForServer) return applyLocally(write, "the profile");
   await write;
 }
@@ -320,17 +327,73 @@ async function loadBlueprintData(uid, blueprintId) {
   return snap.exists() ? snap.data() : null;
 }
 
-async function setViewerEmails(uid, profileId, emails) {
-  applyLocally(setDoc(
-    profileDocRef(uid, profileId),
-    { viewerEmails: emails, updatedAt: serverTimestamp() },
-    { mergeFields: ['viewerEmails', 'updatedAt'] }
-  ), "the sharing list");
+// ---------- Link sharing ----------
+// A shared profile has a read-only copy at shares/{code}, where code is the random part of its link. The profile's own
+// shareCode says which code is current; firestore.rules refuses every other one. Each time sharing is turned on it
+// gets a new code, so old links never work again. Changes to a profile are written to its copy as well.
+const SHARED_FIELDS = ["name", "maxes", "rounding", "customExercises", "logs", "plateSettings", "trackedLifts", "trackSbd", "weekTitles"];
+const shareCodes = new Map(); // profile id -> current code, kept up to date from every profile read below
+
+function shareDocRef(code) {
+  return doc(db, "shares", code);
+}
+
+function rememberShareCode(snap) {
+  const code = snap.data().shareCode;
+  if (code) shareCodes.set(snap.id, code);
+  else shareCodes.delete(snap.id);
+  return code || null;
+}
+
+function sharedFieldsOf(data) {
+  return Object.fromEntries(SHARED_FIELDS.filter((f) => data[f] !== undefined).map((f) => [f, data[f]]));
+}
+
+// Separate from the profile's own write on purpose: if sharing was turned off on another device in the meantime this
+// one is refused, and that must never take the person's training data with it.
+function updateSharedCopy(profileId, data) {
+  const code = shareCodes.get(profileId);
+  const changes = sharedFieldsOf(data);
+  if (!code || !Object.keys(changes).length) return;
+  updateDoc(shareDocRef(code), changes).catch((e) => console.warn("Updating the shared copy failed", e));
+}
+
+// Returns the new link's code, or null when turned off.
+async function setLinkSharing(uid, profileId, on) {
+  const ref = profileDocRef(uid, profileId);
+  const snap = await readDoc(ref);
+  if (!snap.exists()) throw new Error("Profile not found");
+  const oldCode = rememberShareCode(snap);
+  const code = on ? doc(collection(db, "shares")).id : null;
+  const batch = writeBatch(db);
+  // viewerEmails: sharing used to be a list of coach emails; it has no use any more.
+  batch.set(ref, { shareCode: code, viewerEmails: [], updatedAt: serverTimestamp() }, { mergeFields: ["shareCode", "viewerEmails", "updatedAt"] });
+  if (oldCode) batch.delete(shareDocRef(oldCode));
+  if (code) batch.set(shareDocRef(code), { ownerUid: uid, profileId, ...sharedFieldsOf(snap.data()) });
+  applyLocally(batch.commit(), "the sharing setting");
+  if (code) shareCodes.set(profileId, code);
+  else shareCodes.delete(profileId);
+  return code;
+}
+
+async function loadSharedProfile(code) {
+  const snap = await readDoc(shareDocRef(code));
+  return snap.exists() ? snap.data() : null;
+}
+
+// onEnd: sharing was turned off (the copy is gone, or the server refuses it), or the connection failed for good.
+function watchSharedProfile(code, callback, onEnd) {
+  return onSnapshot(shareDocRef(code), (snap) => {
+    if (snap.exists()) callback(snap.data());
+    else if (!snap.metadata.fromCache) onEnd({ code: "permission-denied" });
+  }, onEnd);
 }
 
 function watchCurrentProfile(uid, profileId, callback) {
   return onSnapshot(profileDocRef(uid, profileId), (snap) => {
-    if (snap.exists()) callback(snap.data());
+    if (!snap.exists()) return;
+    rememberShareCode(snap);
+    callback(snap.data());
   });
 }
 
@@ -388,7 +451,9 @@ window.Firebase = {
   renameBlueprint,
   deleteBlueprint,
   loadBlueprintData,
-  setViewerEmails,
+  setLinkSharing,
+  loadSharedProfile,
+  watchSharedProfile,
   onWriteError,
   watchCurrentProfile,
   importLegacyLocalStorageIfNeeded

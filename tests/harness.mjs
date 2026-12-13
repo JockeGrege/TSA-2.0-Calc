@@ -46,8 +46,9 @@ export function profile(overrides = {}) {
 // Starts the app signed in, on the first of `profiles` ({ id: profile data }).
 // online: false makes the server never confirm a write, as Firestore behaves without a connection.
 // search: the page's query string, e.g. a share link's.
+// signedIn: false opens the app without an account, as a share link's visitor may.
 // slow: { id: ms } delays the first data of a profile. fire(type) triggers a window or document event.
-export async function startApp({ profiles, online = true, slow = {}, search = '' }) {
+export async function startApp({ profiles, online = true, slow = {}, search = '', signedIn = true }) {
   const stored = structuredClone(profiles);
   const elements = {};
   const element = (id) => (elements[id] ??= fakeElement());
@@ -60,14 +61,16 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
       setTimeout(() => { if (watchers.has(target)) target.callback(data); }, delay);
     }
   };
-  const list = () => Object.entries(stored).map(([id, p]) => ({ id, name: p.name, hidden: !!p.hidden }));
+  const list = () => Object.entries(stored).map(([id, p]) => ({ id, name: p.name, hidden: !!p.hidden, shareCode: p.shareCode || null }));
 
   let authCallback = null;
+  let endSharedView = null;
+  let codes = 0;
   const Firebase = {
     onWriteError() {},
     onAuthChange(callback) {
       authCallback = callback;
-      callback({ uid: 'user', email: 'user@example.com' });
+      callback(signedIn ? { uid: 'user', email: 'user@example.com' } : null);
     },
     signOutUser: async () => authCallback(null),
     deleteProfile: async (uid, id) => { delete stored[id]; },
@@ -76,6 +79,21 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
     listProfiles: async () => list(),
     setCurrentProfileId: async () => {},
     loadProfileData: async (uid, id) => structuredClone(stored[id]),
+    async setLinkSharing(uid, id, on) {
+      const shareCode = on ? `code-${++codes}` : null;
+      Object.assign(stored[id], { shareCode, viewerEmails: [] });
+      return shareCode;
+    },
+    // Like firestore.rules: refused unless it's a profile's current code.
+    async loadSharedProfile(code) {
+      const found = Object.values(stored).find((p) => p.shareCode === code);
+      if (!found) throw Object.assign(new Error('refused'), { code: 'permission-denied' });
+      return structuredClone(found);
+    },
+    watchSharedProfile(code, callback, onEnd) {
+      endSharedView = () => onEnd({ code: 'permission-denied' });
+      return () => {};
+    },
     watchCurrentProfile(uid, id, callback) {
       const mine = { id, callback };
       watchers.add(mine);
@@ -90,6 +108,7 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
     }
   };
 
+  const saved = {};
   const listeners = {};
   const addEventListener = (type, callback) => { (listeners[type] ??= []).push(callback); };
   const fire = (type) => (listeners[type] || []).forEach((callback) => callback({}));
@@ -107,7 +126,7 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
     navigator: { onLine: online },
     location: { search, href: 'http://localhost/', origin: 'http://localhost', pathname: '/' },
     history: { pushState() {}, replaceState() {}, back() {}, go() {} },
-    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    localStorage: { getItem: (k) => saved[k] ?? null, setItem: (k, v) => { saved[k] = v; }, removeItem: (k) => { delete saved[k]; } },
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
     addEventListener,
     confirm: () => true,
@@ -120,5 +139,5 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
   vm.createContext(context);
   vm.runInContext(`${APP_SOURCE}\nwindow.state = state;`, context, { filename: 'app.js' });
   await sleep(30);
-  return { app: context, state: context.state, stored, element, fire };
+  return { app: context, state: context.state, stored, element, fire, saved, endSharedView: () => endSharedView() };
 }

@@ -5,3 +5,4 @@ docs/
 # Android app (Capacitor)
 www/
 .cache/
+*-debug.log

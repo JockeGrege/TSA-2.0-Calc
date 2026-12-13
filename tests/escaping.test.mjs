@@ -23,6 +23,7 @@ const hostile = () => profile({
     [`x${MARK}`]: { label: 'Bad id', color: 'red', isMain: true }
   },
   weekTitles: { 1: MARK },
+  shareCode: 'code',
   viewerEmails: [MARK],
   plateSettings: {
     barbellKg: MARK, barbellLb: MARK, collars: MARK,
@@ -77,7 +78,7 @@ test('special characters in an own (e.g. imported) profile are shown as text eve
 });
 
 test('special characters in a shared profile are shown as text to the coach', async () => {
-  const { app, state, element } = await startApp({ profiles: { a: hostile() }, search: '?shareUid=athlete&shareProfile=a' });
+  const { app, state, element } = await startApp({ profiles: { a: hostile() }, search: '?share=code' });
   assert.equal(state.readOnly, true);
   checkEveryScreen(app, state, element);
 });

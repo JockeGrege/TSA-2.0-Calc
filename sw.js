@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'tsa-shell-v51';
+const CACHE_VERSION = 'tsa-shell-v52';
 
 const APP_SHELL = [
   './',
