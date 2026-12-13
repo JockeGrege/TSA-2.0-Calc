@@ -1,9 +1,9 @@
 // The board: a full-screen map of a profile's exercises and the progression schemes they follow. Website only;
 // app.js loads this file when the board is opened.
 import {
-  analyzeProfile, applyChoices, blockWeeks, choiceFor, copyScheme, describeGroup, escapeHtml as esc, METHODS, newScheme, originalLibrary, ruleText, testGroup
+  blockWeeks, copyScheme, describeGroup, escapeHtml as esc, METHODS, newScheme, originalLibrary, resolveProfile, ruleText, testGroup
 } from './library.js';
-import { describeLine, planWorkouts, undoWorkouts } from './workouts.js';
+import { adoptScheme, changesHtml, connectExercises, planWorkouts, undoWorkouts } from './workouts.js';
 import { closeEditor, openEditor, selectName } from './scheme-editor.js';
 
 const CARD_W = 250;
@@ -174,6 +174,7 @@ function showEditor() {
     },
     onCopy: copyAndEdit,
     onWorkouts: () => reviewWorkouts(editing),
+    waiting: () => graph.workouts.changes.filter((c) => graph.links.some((l) => l.exerciseId === c.exerciseId && l.schemeId === editing)).length,
     onDelete: (gone) => {
       ownSchemes = ownSchemes.filter((s) => s.id !== gone.id);
       app.deleteScheme(gone.id);
@@ -197,14 +198,7 @@ function adopt(source, scheme = copyScheme(source, draftId(source), source.name)
   const own = { ...scheme, from: source.id };
   drafts.delete(source.id);
   storeScheme(own);
-  const links = { ...profile.links };
-  graph.links.filter((l) => l.schemeId === source.id).forEach((l) => { links[l.exerciseId] = choiceFor(l, source, own.id); });
-  storeLinks(links);
-  if (colors.schemes[source.id]) {
-    colors.schemes[own.id] = colors.schemes[source.id];
-    app.saveColors(colors);
-  }
-  if (profile.boardLayout && graph.positions[source.id]) layoutChanged({ ...profile.boardLayout, [own.id]: graph.positions[source.id] });
+  storeLinks(adoptScheme(profile.links, graph.links, source, own.id));
   return own;
 }
 
@@ -215,30 +209,8 @@ function storeLinks(links) {
 
 // Connects exercises to a scheme, in this profile only. null: back to what the program gives.
 function connect(exerciseIds, schemeId) {
-  const given = analyzeProfile(profile, app.program);
-  const givenLink = (id) => given.links.find((l) => l.exerciseId === id);
-  const worked = (id) => graph.schemes.find((s) => s.id === id && !isOwn(id) && !isOriginal(s));
-  const startedAs = (id) => ownSchemes.find((s) => s.from && s.from === givenLink(id).schemeId);
-  // What to store for one exercise. Back on the scheme that began as its own, it gets its own rep ranges back.
-  const choice = (id, to) => {
-    const source = given.schemes.find((s) => s.id === givenLink(id).schemeId);
-    return source && startedAs(id)?.id === to ? choiceFor(givenLink(id), source, to) : { schemeId: to };
-  };
-  let target = schemeId;
-  if (target && worked(target) && !exerciseIds.every((id) => givenLink(id).schemeId === target)) target = adopt(worked(target)).id;
-  if (target) {
-    // A worked-out scheme exists only while an exercise follows it. Keep one that is left by its last, so it can be used again.
-    const left = new Set(graph.links.filter((l) => exerciseIds.includes(l.exerciseId)).map((l) => l.schemeId));
-    left.forEach((id) => {
-      if (id !== schemeId && worked(id) && graph.links.every((l) => l.schemeId !== id || exerciseIds.includes(l.exerciseId))) adopt(worked(id));
-    });
-  }
-  const links = { ...profile.links };
-  exerciseIds.forEach((id) => {
-    const to = target ?? (links[id]?.schemeId !== startedAs(id)?.id ? startedAs(id)?.id : null);
-    if (!to || givenLink(id).schemeId === to) delete links[id];
-    else links[id] = choice(id, to);
-  });
+  const { links, schemes } = connectExercises(profile, app.program, ownSchemes, exerciseIds, schemeId, draftId);
+  schemes.forEach((s) => { drafts.delete(s.from); storeScheme(s); });
   storeLinks(links);
   refresh();
 }
@@ -257,26 +229,33 @@ async function reviewWorkouts(openScheme = null) {
   profile = { ...fresh, boardLayout: profile.boardLayout, links: profile.links };
   refresh();
   const only = schemeId && graph.links.filter((l) => l.schemeId === schemeId).map((l) => l.exerciseId);
-  const { changes, kept } = planWorkouts(profile, app.program, graph, only);
   const scheme = schemeId && graph.schemes.find((s) => s.id === schemeId);
-  const list = (items) => [...new Set(items.map((c) => c.exerciseId))].map((exerciseId) => `
-    <h3>${esc(graph.exercises.find((e) => e.id === exerciseId).name)}</h3>
-    <ul>${items.filter((c) => c.exerciseId === exerciseId).map(changeHtml).join('')}</ul>`).join('');
-  const nothing = only && !only.length ? 'No exercise in this profile follows this progression. Connect one on the board first.'
-    : kept.length ? 'Nothing left to update.' : 'The workouts already match the board.';
-  dialog.innerHTML = `
-    <h2>Update workouts</h2>
-    <p>${esc(app.profiles.find((p) => p.id === id)?.name ?? '')}${scheme ? `, exercises with ${esc(scheme.name)}` : ''}</p>
-    <div class="board-changes">
-      ${changes.length ? list(changes) : `<p>${nothing}</p>`}
-      ${kept.length ? `<h2>Already logged, so left alone</h2>${list(kept)}` : ''}
-    </div>
-    ${changes.length ? '<p class="board-panel-note">Weights and notes stay as they are on the cards.</p>' : ''}
-    <div class="board-actions">
-      ${profile.workoutsUndo ? '<button class="btn btn-secondary" data-undo>Undo last update</button>' : ''}
-      <button class="btn btn-secondary" data-cancel>${changes.length ? 'Cancel' : 'Close'}</button>
-      ${changes.length ? `<button class="btn btn-primary" data-apply>Update ${changes.length} ${changes.length === 1 ? 'line' : 'lines'}</button>` : ''}
-    </div>`;
+  const nothing = only && !only.length ? 'No exercise in this profile follows this progression. Connect one on the board first.' : 'The workouts already match.';
+  let logged = false;
+  const show = () => {
+    const { changes, kept } = planWorkouts(profile, app.program, graph, { only, logged });
+    const canChange = logged || kept.some((c) => c.after);
+    dialog.innerHTML = `
+      <h2>Update workouts</h2>
+      <p>${esc(app.profiles.find((p) => p.id === id)?.name ?? '')}${scheme ? `, exercises with ${esc(scheme.name)}` : ''}</p>
+      <div class="board-changes workout-changes">
+        ${changes.length ? changesHtml(changes, graph.exercises) : kept.length ? '' : `<p>${nothing}</p>`}
+        ${kept.length ? `<h2>Already logged, so left alone</h2>${changesHtml(kept, graph.exercises)}` : ''}
+      </div>
+      ${canChange ? `<label class="board-check"><input type="checkbox" data-logged ${logged ? 'checked' : ''} /> Also change sets I've already logged. What I logged stays.</label>` : ''}
+      <div class="board-actions">
+        ${profile.workoutsUndo ? '<button class="btn btn-secondary" data-undo>Undo last update</button>' : ''}
+        <button class="btn btn-secondary" data-cancel>${changes.length ? 'Cancel' : 'Close'}</button>
+        ${changes.length ? `<button class="btn btn-primary" data-apply>Update ${changes.length} ${changes.length === 1 ? 'line' : 'lines'}</button>` : ''}
+      </div>`;
+  };
+  show();
+  dialog.onchange = (e) => {
+    if (!e.target.matches('[data-logged]')) return;
+    logged = e.target.checked;
+    show();
+    dialog.querySelector('[data-logged]').focus();
+  };
   const run = async (work) => {
     dialog.close();
     const latest = await app.loadProfile(id).catch(() => null);
@@ -292,7 +271,7 @@ async function reviewWorkouts(openScheme = null) {
     if (e.target.closest('[data-cancel]')) dialog.close();
     if (e.target.closest('[data-apply]')) {
       run((latest) => {
-        const plan = planWorkouts(latest, app.program, graph, only);
+        const plan = planWorkouts(latest, app.program, graph, { only, logged });
         return { data: { ...plan.data, workoutsUndo: plan.undo }, text: 'Workouts updated' };
       });
     }
@@ -304,14 +283,6 @@ async function reviewWorkouts(openScheme = null) {
     }
   };
   if (!dialog.open) dialog.showModal();
-}
-
-function changeHtml({ week, day, name, before, after }) {
-  const exercise = graph.exercises.find((e) => name === e.name);
-  const part = exercise ? '' : `${esc(name.split(' - ').at(-1))}: `;
-  const text = !before ? `<b>${esc(describeLine(after))}</b> added` : !after ? `<s>${esc(describeLine(before))}</s> removed`
-    : describeLine(before) === describeLine(after) ? `renamed to <b>${esc(after.name)}</b>` : `<s>${esc(describeLine(before))}</s> → <b>${esc(describeLine(after))}</b>`;
-  return `<li><span>Week ${week}, day ${day}</span> <span>${part}${text}</span></li>`;
 }
 
 function toggleLock(scheme) {
@@ -406,9 +377,7 @@ function rebuild() {
 // Every exercise and scheme the profile uses, and the person's own schemes. With everything on, also the originals it
 // doesn't use. saved: the positions of cards that have been moved.
 export function buildGraph(profile, program, { everything = false, ownSchemes = [], saved = null } = {}) {
-  const original = originalLibrary(program);
-  const given = analyzeProfile(profile, program);
-  const found = applyChoices(given, profile.links, [...ownSchemes, ...original.schemes]);
+  const { original, found } = resolveProfile(profile, program, ownSchemes);
   // In the order of their exercises, so an edited scheme takes the place of the one it started as.
   const following = [...new Set(found.links.map((l) => l.schemeId))].map((id) => [...found.schemes, ...ownSchemes].find((s) => s.id === id)).filter(Boolean);
   const own = [...following, ...ownSchemes.filter((s) => !following.includes(s))];
@@ -470,7 +439,8 @@ export function withSaved({ positions, blocks }, exercises, schemes, saved) {
   const kept = {};
   const fresh = [];
   for (const id of Object.keys(all)) {
-    const p = saved[id];
+    const { from } = schemes.find((s) => s.id === id) || {};
+    const p = saved[id] ?? (from && !all[from] ? saved[from] : null); // it was moved before it got its own id
     if (Number.isFinite(p?.x) && Number.isFinite(p?.y)) kept[id] = { x: p.x, y: p.y };
     else fresh.push(id);
   }
@@ -655,7 +625,9 @@ function setColor(target, color) {
 }
 
 const groupColor = (group) => colors?.groups[group] || GROUP_COLORS[group];
-const colorOf = (scheme) => COLORS[colors?.schemes[scheme.id]] || COLORS[groupColor(scheme.category)] || COLORS.stone;
+// A scheme that started as a worked-out one keeps that one's colour until it gets another.
+const ownColor = (scheme) => colors?.schemes[scheme.id] ?? colors?.schemes[scheme.from];
+const colorOf = (scheme) => COLORS[ownColor(scheme)] || COLORS[groupColor(scheme.category)] || COLORS.stone;
 const schemeOf = (exerciseId) => graph.schemes.find((s) => s.id === graph.links.find((l) => l.exerciseId === exerciseId)?.schemeId);
 
 function symbol(scheme) {
@@ -972,7 +944,7 @@ function schemeDetails(s) {
     ${s.note ? `<p class="board-text">${esc(s.note)}</p>` : ''}
     <h3>Used by</h3>
     ${users.length ? users.map((u) => goLink(u)).join('') : '<p>No exercise in this profile.</p>'}
-    <h3>Colour</h3>${swatches(`schemes/${s.id}`, colors?.schemes[s.id], colors?.schemes[s.id] ? 'Use the group colour' : '')}
+    <h3>Colour</h3>${swatches(`schemes/${s.id}`, ownColor(s), ownColor(s) ? 'Use the group colour' : '')}
     <h3>Weeks</h3>${weekTable(s)}`;
 }
 
@@ -982,13 +954,13 @@ const KINDS = { top: 'Top set', backoff: 'Back-off', work: '', test: 'Max test' 
 function weekTable(scheme, link = null) {
   const withKg = link && Object.keys(link.planned).length > 0;
   const rows = blockWeeks(scheme).map((w) => {
-    if (w.repeats) return `<tbody class="is-again"><tr><th>${w.week}</th><td>Same as week ${w.repeats}</td>${withKg ? '<td></td>' : ''}</tr></tbody>`;
+    if (w.repeats && !Object.keys(link?.overrides ?? {}).some((key) => key.startsWith(`${w.week}-`))) return `<tbody class="is-again"><tr><th>${w.week}</th><td>Same as week ${w.repeats}</td>${withKg ? '<td></td>' : ''}</tr></tbody>`;
     const lines = w.sessions.flatMap((s, si) => s.groups.map((g, gi) => {
       const key = `${w.week}-${si}-${gi}`;
       const day = w.sessions.length > 1 && gi === 0 ? `<b>Day ${s.day}</b>` : '';
       const kind = KINDS[g.kind] ? `<small>${KINDS[g.kind]}</small>` : '';
       return `<tr>${si + gi === 0 ? `<th rowspan="${w.sessions.reduce((n, x) => n + x.groups.length, 0)}">${w.week}</th>` : ''}
-        <td>${day}${kind}${esc(describeGroup(g, link?.repOverrides[key] ?? g.reps))}</td>
+        <td>${day}${kind}${esc(describeGroup({ ...g, ...link?.overrides[key] }))}</td>
         ${withKg ? `<td class="board-kg">${link.planned[key] != null ? `${link.planned[key]} kg` : ''}</td>` : ''}</tr>`;
     }));
     const remarks = w.sessions.filter((s) => s.note).map((s) => `<tr><td></td><td colspan="2" class="board-text">${esc(s.note)}</td></tr>`);

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { buildGraph } from '../board.js';
 import { analyzeProfile, choiceFor, copyScheme, newScheme } from '../library.js';
-import { describeLine, planWorkouts, undoWorkouts } from '../workouts.js';
+import { changeProgression, connectExercises, describeLine, keepOwn, planWorkouts, progressionOf, resolveProfile, undoWorkouts } from '../workouts.js';
 
 const PROGRAM = JSON.parse(readFileSync(new URL('../program_data.json', import.meta.url), 'utf8'));
 const line = (name, sets, reps, rpe, note = '') => ({ name, sets: String(sets), reps, intensity: `RPE ${rpe}`, type: 'rpe', rpe, percent: null, lift: null, trackedId: null, note });
@@ -126,4 +126,89 @@ test('Undo leaves a day alone that was changed since', () => {
   assert.equal(left, 1);
   same(back.customExercises['1-0'], profile.customExercises['1-0']);
   same(back.customExercises['3-0'], later.customExercises['3-0']);
+});
+
+// What the exercise form does: week 1's top set (day 1, line 1) is changed to these sets.
+function formEdit(profile, ownSchemes, how, fields, [week, exIdx] = [1, 1]) {
+  const old = profile.customExercises[`${week}-0`][exIdx];
+  const line = { ...old, ...fields };
+  const { links, schemes } = how(progressionOf(profile, PROGRAM, ownSchemes, week, 0, exIdx), profile.links ?? {}, line, () => 'mine');
+  const customExercises = { ...profile.customExercises, [`${week}-0`]: profile.customExercises[`${week}-0`].with(exIdx, line) };
+  const own = [...ownSchemes.filter((s) => !schemes.some((x) => x.id === s.id)), ...schemes];
+  const after = { ...profile, links, customExercises };
+  return { after, own, plan: (options) => planWorkouts(after, PROGRAM, resolveProfile(after, PROGRAM, own), options) };
+}
+const RPE9 = { intensity: 'RPE 9', rpe: 9 };
+
+test('a value kept for one exercise stays, until the progression gets another one there', () => {
+  const { after, own, plan } = formEdit(block(), [], keepOwn, { ...RPE9, targetKg: 28.5 });
+  same(own[0].weeks[0].sessions[0].groups[0].rpe, 8);
+  same(plan().changes, []); // Update workouts doesn't take it back
+  const other = structuredClone(own);
+  other[0].weeks[0].sessions[0].groups[0].rpe = 7;
+  const { changes } = planWorkouts(after, PROGRAM, resolveProfile(after, PROGRAM, other));
+  same(changes.map((c) => describeLine(c.after)), ['1×5-6 @ RPE 7, 28.5 kg']);
+});
+
+test('a change from a workout to the progression reaches the other exercises that follow it, and nothing else', () => {
+  const profile = block();
+  for (const w of [1, 3, 7]) profile.customExercises[`${w}-0`].push(line('AW Hook - top set', 1, '3', 8), line('AW Hook - back-off', 2, '8-10', 8));
+  profile.customExercises['5-0'].push(line('AW Hook', 2, '8', 6));
+  const { own, plan } = formEdit(profile, [], changeProgression, RPE9);
+  assert.equal(own[0].weeks[0].sessions[0].groups[0].rpe, 9);
+  const { changes } = plan({ sets: '1-0-0' });
+  same(changes.map((c) => [c.name, describeLine(c.after)]), [['AW Hook - top set', '1×3 @ RPE 9']]); // with its own reps
+  same(plan().changes, changes);
+});
+
+test('the target weight and the part of the top set go to the card and back', () => {
+  const start = block();
+  const { profile, plan } = edited(start, (s) => {
+    const [top, backoff] = s.weeks[0].sessions[0].groups;
+    top.targetKg = 30;
+    backoff.percentOfTop = 0.85;
+  });
+  const { data } = plan();
+  same(data.customExercises['1-0'].slice(1, 3).map((l) => [l.targetKg, l.percentOfTop]), [[30, undefined], [undefined, 0.85]]);
+  const from = progressionOf({ ...profile, ...data }, PROGRAM, [{ ...newScheme('x', 'X') }], 1, 0, 2);
+  assert.equal(from.group.percentOfTop, 0.85);
+});
+
+test('"~85% of top set" in a note counts, and is not a difference', () => {
+  const start = block();
+  start.customExercises['1-0'][2].note = 'Target 40 kg on stack. Back-off ~85% of top set.';
+  const { plan, ownSchemes } = edited(start, () => {});
+  assert.equal(ownSchemes[0].weeks[0].sessions[0].groups[1].percentOfTop, 0.85);
+  same(plan().changes, []);
+  const without = edited(start, (s) => { s.weeks[0].sessions[0].groups[1].percentOfTop = null; });
+  const { data, changes } = without.plan();
+  assert.equal(changes.length, 1);
+  same(without.plan({ ...without.profile, ...data }).changes, []);
+});
+
+test('logged sets change when asked, and keep their log', () => {
+  const start = block();
+  start.logs = { '1-0-1': { weightUsed: '43.25' } };
+  const { profile, ownSchemes } = edited(start, (s) => { s.weeks[0].sessions[0].groups[0].rpe = 9; });
+  const { changes, kept, data } = planWorkouts(profile, PROGRAM, resolveProfile(profile, PROGRAM, ownSchemes), { logged: true });
+  same([changes.length, kept.length], [1, 0]);
+  same(data.logs, profile.logs);
+});
+
+test('a week that repeats another one can have its own value, or change the week it repeats', () => {
+  const links = { [ID]: { schemeId: 'r' } };
+  const ownSchemes = [{ ...newScheme('r', 'Repeats'), repeat: true }];
+  const start = { ...block(), links, logs: {} };
+  const ready = { ...start, ...planWorkouts(start, PROGRAM, resolveProfile(start, PROGRAM, ownSchemes)).data };
+  const own = formEdit(ready, ownSchemes, keepOwn, RPE9, [3, 1]);
+  same(own.plan().changes, []);
+  const all = formEdit(ready, ownSchemes, changeProgression, RPE9, [3, 1]);
+  same(all.plan({ sets: '1-0-0' }).changes.map((c) => c.week), [1, 2, 4, 5, 6, 7, 8]);
+});
+
+test('a worked-out progression is kept when its last exercise is connected to another one', () => {
+  const { links, schemes } = connectExercises(block(), PROGRAM, [], [ID], 'tsa-scheme-deadlift', () => 'mine');
+  same(links, { [ID]: { schemeId: 'tsa-scheme-deadlift' } });
+  same(schemes.map((s) => s.id), ['mine']);
+  same(connectExercises({ ...block(), links }, PROGRAM, schemes, [ID], null).links[ID].schemeId, 'mine');
 });

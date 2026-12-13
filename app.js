@@ -1151,7 +1151,7 @@ function renderTableViewDayTable(week, dayIdx, day) {
         <td>${escapeHtml(ex.sets || '—')}</td>
         <td>${escapeHtml(ex.reps || '—')}</td>
         <td>${escapeHtml(ex.intensity || '—')}</td>
-        <td>${load != null ? load : '—'}</td>
+        <td>${load ?? escapeHtml(ex.targetKg ?? '—')}</td>
         <td class="col-logged">${escapeHtml(log.weightUsed || '—')}</td>
         <td class="col-logged">${escapeHtml(log.repsDone || '—')}</td>
         <td class="col-logged">${log.rpe ? `<span class="badge ${rpeColorClass(log.rpe)}">${escapeHtml(log.rpe)}</span>` : '—'}</td>
@@ -1261,6 +1261,7 @@ function renderDay() {
           <div class="meta-item"><strong>${escapeHtml(ex.sets || '—')}</strong> sets</div>
           <div class="meta-item"><strong>${escapeHtml(ex.reps || '—')}</strong> reps</div>
           ${ex.intensity ? `<div class="meta-item">${escapeHtml(ex.intensity)}</div>` : ''}
+          ${targetHtml(exercises, exIdx, week, dayIdx)}
           ${load != null ? `<div class="load-badge has-plate-toggle" onclick="togglePlateBreakdown('main-${logKey}')">${load}${renderPlateToggleButton(`main-${logKey}`)}</div>` : ''}
           ${ex.type === 'rpe' && ex.rpe ? `<div class="load-badge rpe-badge ${rpeColorClass(ex.rpe)}">@RPE ${escapeHtml(ex.rpe)}</div>` : ''}
         </div>
@@ -2061,6 +2062,7 @@ function applyProfileData(data) {
   state.trackedLifts = cleanTrackedLifts(data.trackedLifts);
   state.trackSbd = data.trackSbd !== false;
   state.weekTitles = data.weekTitles || defaults.weekTitles;
+  state.links = data.links || {}; // exercises connected to a progression; saved only when one changes
 }
 
 // Session-only display state that belongs to the open profile.
@@ -2912,6 +2914,35 @@ function trackedLiftFormGroupHtml(selectedId) {
   `;
 }
 
+// The real weight in a note such as "Target 45 kg on stack (~28.5 kg real)", for an exercise without a target of its own.
+function noteRealTarget(note) {
+  const m = String(note || '').match(/^Target [\d.]+ kg[^(]*\(~?([\d.]+) kg real\)/i);
+  return m ? Number(m[1]) : null;
+}
+
+// A back-off's weight as a part (0-1) of the top set's: its own value, or else what the note says. Like partOfTop() in
+// library.js.
+function percentOfTop(ex) {
+  if (ex.percentOfTop !== undefined) return ex.percentOfTop;
+  const m = String(ex.note || '').match(/(\d+(?:\.\d+)?)% of (?:the )?top set/i);
+  return m ? Number(m[1]) / 100 : null;
+}
+
+// The target on a workout card. A back-off's share is worked out from what was logged for the top set that day, or else
+// from its target.
+function targetHtml(exercises, exIdx, week, dayIdx) {
+  const ex = exercises[exIdx];
+  const own = ex.targetKg != null ? `<div class="meta-item"><strong>${escapeHtml(ex.targetKg)}</strong> kg target</div>` : '';
+  const part = percentOfTop(ex);
+  if (part == null) return own;
+  const base = (name) => name.replace(/\s+-\s+(top set|back-?off)$/i, '');
+  const topIdx = exercises.findLastIndex((e, i) => i < exIdx && base(e.name) === base(ex.name) && percentOfTop(e) == null);
+  const logged = topIdx < 0 ? 0 : Number(state.logs[getLogKey(week, dayIdx, topIdx)]?.weightUsed);
+  const from = logged || (own ? 0 : exercises[topIdx]?.targetKg);
+  const text = `${Math.round(part * 1000) / 10}% of top set`;
+  return `${own}<div class="meta-item">${from ? `<strong>${mround(from * part, 0.5)}</strong> kg, ${text}` : text}</div>`;
+}
+
 // Shared by openEditModal/openAddModal - `ex` supplies field values (an existing
 // exercise for Edit, a plain object of defaults for Add).
 function exerciseFormFieldsHtml(ex) {
@@ -2933,6 +2964,16 @@ function exerciseFormFieldsHtml(ex) {
     <div class="form-group">
       <label>Intensity (e.g. 75%, RPE 7, or leave blank)</label>
       <input type="text" id="edit-intensity" placeholder="RPE 7" value="${escapeHtml(ex.intensity || '')}" />
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label>Target weight, real kg</label>
+        <input type="text" inputmode="decimal" id="edit-target" placeholder="—" value="${escapeHtml(ex.targetKg ?? noteRealTarget(ex.note) ?? '')}" />
+      </div>
+      <div class="form-group ${percentOfTop(ex) != null || /back-?off/i.test(ex.name || '') ? '' : 'hidden'}" id="edit-top-group">
+        <label>% of top set</label>
+        <input type="text" inputmode="decimal" id="edit-top" placeholder="85" value="${escapeHtml(percentOfTop(ex) == null ? '' : Math.round(percentOfTop(ex) * 1000) / 10)}" />
+      </div>
     </div>
     <div class="form-group">
       <label>Note (equipment, etc.)</label>
@@ -2986,7 +3027,7 @@ function openEditModal(week, dayIdx, exIdx) {
   state.editing = { week, dayIdx, exIdx, mode: 'edit' };
 
   document.getElementById('modal-title').textContent = 'Edit Exercise';
-  document.getElementById('modal-body').innerHTML = exerciseFormFieldsHtml(ex) + `
+  document.getElementById('modal-body').innerHTML = '<div id="edit-progression"></div>' + exerciseFormFieldsHtml(ex) + `
     <button class="btn btn-danger btn-block mt-4" onclick="deleteExercise()">Delete Exercise</button>
   `;
 
@@ -2994,6 +3035,113 @@ function openEditModal(week, dayIdx, exIdx) {
   if (ex.lift) document.getElementById('edit-tracked-group').classList.add('hidden');
 
   openModalOverlay();
+  showProgressionInForm(state.editing);
+}
+
+// ========== AN EXERCISE'S PROGRESSION ==========
+// Which progression the exercise follows, at the top of the form. Filled in once it's loaded; until then the form works
+// as it does without one.
+async function showProgressionInForm(editing) {
+  try {
+    const schemes = await window.Firebase.listSchemes(state.user.uid);
+    const workouts = await import('./workouts.js');
+    if (state.editing !== editing) return;
+    const { week, dayIdx, exIdx } = editing;
+    const found = workouts.progressionOf(state, PROGRAM, schemes, week, dayIdx, exIdx);
+    if (!found) return;
+    Object.assign(editing, { workouts, schemes, progression: found });
+    const groups = [['Armwrestling', 'armwrestling'], ['Other', 'accessory'], ['TSA originals', 'original']];
+    const option = (s) => `<option value="${escapeHtml(s.id)}" ${s.id === found.scheme.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`;
+    document.getElementById('edit-progression').innerHTML = `
+      <div class="form-group">
+        <label>Progression${found.locked ? ' (locked)' : ''}</label>
+        <select id="edit-scheme">${groups.map(([title, category]) => `<optgroup label="${title}">${found.resolved.schemes.filter((s) => s.category === category).map(option).join('')}</optgroup>`).join('')}</select>
+      </div>`;
+    const target = document.getElementById('edit-target');
+    if (!target.value && found.group.targetKg != null) target.value = found.group.targetKg;
+    if (found.group.kind === 'backoff') document.getElementById('edit-top-group').classList.remove('hidden');
+  } catch (e) {
+    console.warn('Could not load the progression', e);
+  }
+}
+
+// Saving the form of an exercise with a progression. Returns false if there's nothing to ask: then only the line changes.
+function saveWithProgression(line, old) {
+  const { workouts, progression, schemes, week, dayIdx, exIdx } = state.editing;
+  if (!progression || line.name !== old.name) return false;
+  const picked = document.getElementById('edit-scheme').value;
+  if (picked !== progression.scheme.id) {
+    reviewConnection(workouts.connectExercises(state, PROGRAM, schemes, [progression.exercise.id], picked), line);
+    return true;
+  }
+  if (!progression.editable || workouts.sameLineSets(line, old)) return false;
+  const keep = () => finishProgression(workouts.keepOwn(progression, state.links, line), withLine(line), 'Exercise updated');
+  // A target that only comes from the note or the progression is nothing the person changed.
+  const untouched = old.targetKg == null && [noteRealTarget(old.note), progression.group.targetKg].includes(line.targetKg);
+  if (progression.locked || workouts.sameLineSets({ ...line, ...(untouched ? { targetKg: null } : {}) }, old)) { keep(); return true; }
+
+  const { length } = progression.users;
+  const source = progression.place.source.split('-')[0];
+  askInModal('Where should this change?', `
+    <p><s>${escapeHtml(workouts.describeLine(old))}</s><br><strong>${escapeHtml(workouts.describeLine(line))}</strong></p>
+    <button id="keep-own" class="btn btn-secondary btn-block mt-4">Only this exercise, week ${week}</button>
+    <button id="change-progression" class="btn btn-primary btn-block mt-2">The progression${length === 1 ? '' : ` (${length} exercises)`}, week ${week}</button>
+    <p class="mt-2">${escapeHtml(progression.scheme.name)}${source === String(week) ? '' : `: week ${week} repeats week ${source}, so every week that does changes too`}</p>`);
+  document.getElementById('keep-own').onclick = keep;
+  document.getElementById('change-progression').onclick = () => {
+    const result = workouts.changeProgression(progression, state.links, line);
+    const profile = { ...state, links: result.links, customExercises: withLine(line) };
+    const own = [...schemes.filter((s) => !result.schemes.some((x) => x.id === s.id)), ...result.schemes];
+    const plan = workouts.planWorkouts(profile, PROGRAM, workouts.resolveProfile(profile, PROGRAM, own), { only: progression.users, sets: progression.place.source });
+    const others = plan.changes.length;
+    finishProgression(result, plan.data.customExercises, `Progression updated${others ? `, and ${others} more ${others === 1 ? 'workout' : 'workouts'}` : ''}${plan.kept.length ? `. ${plan.kept.length} already logged, left alone` : ''}`);
+  };
+  return true;
+
+  function withLine(changed) {
+    const day = getExercises(week, dayIdx).with(exIdx, changed);
+    return { ...state.customExercises, [`${week}-${dayIdx}`]: day };
+  }
+}
+
+// Another progression changes the exercise's other workouts too, so those are shown first.
+function reviewConnection(result, line) {
+  const { workouts, progression, schemes, week, dayIdx, exIdx } = state.editing;
+  // The note and the other fields of the form are kept; the sets come from the new progression.
+  const { sets, reps, intensity, type, percent, rpe, targetKg, percentOfTop: part } = getExercises(week, dayIdx)[exIdx];
+  const kept = { ...line, sets, reps, intensity, type, percent, rpe, targetKg: targetKg ?? null, ...(part === undefined ? {} : { percentOfTop: part }) };
+  const customExercises = { ...state.customExercises, [`${week}-${dayIdx}`]: getExercises(week, dayIdx).with(exIdx, kept) };
+  const profile = { ...state, links: result.links, customExercises };
+  const resolved = workouts.resolveProfile(profile, PROGRAM, [...schemes, ...result.schemes]);
+  const plan = workouts.planWorkouts(profile, PROGRAM, resolved, { only: [progression.exercise.id] });
+  askInModal('Change progression?', `
+    <p>${escapeHtml(progression.exercise.name)} will follow <strong>${escapeHtml(resolved.schemes.find((s) => s.id === (result.links[progression.exercise.id]?.schemeId ?? document.getElementById('edit-scheme').value)).name)}</strong>.</p>
+    <div class="workout-changes">
+      ${plan.changes.length ? workouts.changesHtml(plan.changes, resolved.exercises) : '<p>No workouts change.</p>'}
+      ${plan.kept.length ? `<h2>Already logged, so left alone</h2>${workouts.changesHtml(plan.kept, resolved.exercises)}` : ''}
+    </div>
+    <button id="confirm-progression" class="btn btn-primary btn-block mt-4">Change progression</button>`);
+  document.getElementById('confirm-progression').onclick = () => finishProgression(result, plan.data.customExercises, 'Progression changed', { logs: plan.data.logs, workoutsUndo: plan.undo });
+}
+
+// The second step of a form: a question in the same window. Closing it changes nothing.
+function askInModal(title, html) {
+  document.getElementById('modal-title').textContent = title;
+  document.getElementById('modal-body').innerHTML = html;
+  document.getElementById('modal-save').classList.add('hidden');
+}
+
+function finishProgression({ links, schemes }, customExercises, message, more = {}) {
+  flushPendingSave();
+  const data = { links, customExercises, ...more };
+  state.links = links;
+  state.customExercises = customExercises;
+  if (more.logs) state.logs = more.logs;
+  schemes.forEach((s) => window.Firebase.saveScheme(state.user.uid, s));
+  window.Firebase.saveProfileData(state.user.uid, state.profileId, data, { waitForServer: false });
+  closeModal();
+  render();
+  showToast(message);
 }
 
 function openAddModal(week, dayIdx) {
@@ -3133,9 +3281,17 @@ function saveModalExercise() {
     trackedId = trackedSel;
   }
 
+  const decimal = (id) => parseFloat(document.getElementById(id).value.replace(',', '.'));
+  const target = decimal('edit-target');
+  const topPart = decimal('edit-top');
   const newEx = { name, sets, reps, intensity, note, type, lift, percent, rpe, trackedId };
+  const exercises = getExercises(week, dayIdx);
+  const old = mode === 'edit' ? exercises[exIdx] : {};
+  if (target > 0 || old.targetKg != null) newEx.targetKg = target > 0 ? target : null;
+  if (topPart > 0 || percentOfTop(old) != null) newEx.percentOfTop = topPart > 0 ? topPart / 100 : null;
 
-  let exercises = getExercises(week, dayIdx);
+  if (trackedSel === '__new__') saveState();
+  if (mode === 'edit' && saveWithProgression(newEx, old)) return;
 
   if (mode === 'edit') {
     exercises[exIdx] = newEx;

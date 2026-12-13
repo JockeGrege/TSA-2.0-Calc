@@ -28,7 +28,7 @@ let undo = [];
 let timer = null;
 
 // options: { readOnly, canDelete }. actions: { groups(), colorOf(scheme), onSelect(id), onNew(), onChange(scheme),
-//   onCopy(scheme), onWorkouts(), onDelete(scheme), onBack() }; groups() gives [{ title, schemes: [{ id, name, locked, color, users }] }].
+//   onCopy(scheme), onWorkouts(), waiting() (lines that differ in the workouts), onDelete(scheme), onBack() }; groups() gives [{ title, schemes: [{ id, name, locked, color, users }] }].
 export function openEditor(original, options, actions) {
   handlers = actions;
   if (scheme?.id === original.id) return; // the app drew itself again: keep what's being typed
@@ -68,6 +68,7 @@ function save() {
   handlers.onChange(structuredClone(scheme));
   canDelete = true;
   drawList();
+  page.querySelector('[data-do="workouts"]').textContent = workoutsLabel();
   const button = page.querySelector('[data-do="delete"]');
   if (button) button.disabled = scheme.locked;
 }
@@ -93,6 +94,7 @@ function build() {
 }
 
 // ========== DRAWING ==========
+const workoutsLabel = () => { const n = handlers.waiting(); return n ? `Update workouts (${n})` : 'Update workouts'; };
 function draw() {
   const locked = readOnly || scheme.locked;
   const scrolled = page.querySelector('.scheme-body')?.scrollTop ?? 0;
@@ -102,8 +104,8 @@ function draw() {
       <button class="btn-icon" data-do="back" aria-label="Back to the board" title="Back to the board"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button>
       <input class="scheme-name" data-set="name" aria-label="Name" title="Name" placeholder="Name" value="${esc(scheme.name)}" maxlength="80" ${locked ? 'disabled' : ''} />
       <div class="board-tools">
-        ${readOnly ? '<button class="btn btn-secondary" data-do="workouts">Update workouts</button><button class="btn btn-primary" data-do="copy">Copy and edit</button>' : `
-        <button class="btn btn-primary" data-do="workouts">Update workouts</button>
+        ${readOnly ? `<button class="btn btn-secondary" data-do="workouts">${workoutsLabel()}</button><button class="btn btn-primary" data-do="copy">Copy and edit</button>` : `
+        <button class="btn btn-primary" data-do="workouts">${workoutsLabel()}</button>
         <button class="btn btn-secondary" data-do="undo" ${undo.length && !locked ? '' : 'disabled'}>Undo</button>
         <button class="btn btn-secondary" data-do="copy">Copy</button>
         <button class="btn btn-secondary" data-do="lock" aria-pressed="${locked}">${locked ? 'Unlock' : 'Lock'}</button>
@@ -163,6 +165,12 @@ function drawOverview() {
   page.querySelector('#scheme-overview').innerHTML = cells.join('');
 }
 
+const part = (value) => (value == null ? '' : Math.round(value * 1000) / 10);
+// What a back-off's share of the top set comes to, shown where nothing is filled in.
+const fromTop = (g, groups) => {
+  const top = groups.find((x) => x.kind === 'top');
+  return g.kind === 'backoff' && g.percentOfTop && top?.targetKg ? Math.round(top.targetKg * g.percentOfTop * 2) / 2 : null;
+};
 const num = (value) => (value == null ? '' : value);
 const repsValue = (g) => (g.totalReps ?? (g.reps ? (g.reps.min === g.reps.max ? g.reps.min : `${g.reps.min}-${g.reps.max}`) : g.repsText ?? ''));
 
@@ -184,8 +192,8 @@ function sessionHtml(s, wi, si, count) {
     <div class="scheme-session" data-session-index="${si}">
       ${count > 1 ? `<div class="scheme-day"><h3>Training day ${si + 1}</h3><button class="link-btn" data-do="remove-day">Remove day</button></div>` : ''}
       <table>
-        <thead><tr><th>Type</th><th>Sets</th><th>Reps</th><th>Hold, s</th><th>RPE</th><th>% of 1RM</th><th>Target, real kg</th><th></th></tr></thead>
-        <tbody>${s.groups.map((g, gi) => groupHtml(g, `Week ${scheme.weeks[wi].week}`, gi)).join('')}</tbody>
+        <thead><tr><th>Type</th><th>Sets</th><th>Reps</th><th>Hold, s</th><th>RPE</th><th>% of 1RM</th><th>% of top set</th><th>Target, real kg</th><th></th></tr></thead>
+        <tbody>${s.groups.map((g, gi) => groupHtml(g, `Week ${scheme.weeks[wi].week}`, gi, s.groups)).join('')}</tbody>
       </table>
       <div class="scheme-add">
         <button data-do="add-group" data-kind="top">+ Top set</button>
@@ -196,9 +204,9 @@ function sessionHtml(s, wi, si, count) {
     </div>`;
 }
 
-function groupHtml(g, where, gi) {
+function groupHtml(g, where, gi, groups) {
   const field = (name, value, label, mode = 'decimal', placeholder = '') =>
-    `<td><input data-field="${name}" inputmode="${mode}" value="${esc(value)}" placeholder="${placeholder}" aria-label="${where}, ${label}" autocomplete="off" /></td>`;
+    `<td><input data-field="${name}" inputmode="${mode}" value="${esc(value)}" placeholder="${esc(placeholder)}" aria-label="${where}, ${label}" autocomplete="off" /></td>`;
   return `
     <tr data-group-index="${gi}" class="scheme-group-${g.kind}">
       <td><select data-field="kind" aria-label="${where}, type">${Object.entries(KIND_NAMES).map(([id, name]) => `<option value="${id}" ${g.kind === id ? 'selected' : ''}>${name}</option>`).join('')}</select></td>
@@ -207,7 +215,8 @@ function groupHtml(g, where, gi) {
       ${field('hold', num(g.hold), 'hold in seconds', 'numeric', '–')}
       ${field('rpe', g.rpe == null ? '' : `${g.rpe}${g.rpeOpen ? '+' : ''}`, 'RPE', 'decimal', '–')}
       ${field('percent', g.percent == null ? '' : Math.round(g.percent * 1000) / 10, 'percent of 1RM', 'decimal', '–')}
-      ${field('targetKg', num(g.targetKg), 'target in real kg', 'decimal', '–')}
+      ${g.kind === 'backoff' ? field('percentOfTop', part(g.percentOfTop), 'percent of the top set', 'decimal', '–') : '<td></td>'}
+      ${field('targetKg', num(g.targetKg), 'target in real kg', 'decimal', fromTop(g, groups) ?? '–')}
       <td><button class="btn-icon" data-do="remove-group" aria-label="Remove these sets" title="Remove">&times;</button></td>
     </tr>`;
 }
@@ -236,7 +245,7 @@ function settingsHtml() {
     ${readOnly ? '' : `<label class="scheme-field">Group on the board
       <select data-set="category">${option('armwrestling', 'Armwrestling', scheme.category)}${option('accessory', 'Other', scheme.category)}</select></label>`}
     <label class="scheme-field">Note<textarea data-set="note" rows="4" maxlength="2000">${esc(scheme.note || '')}</textarea></label>
-    <p class="scheme-help">Target is always the real weight. It's a suggestion for every exercise that follows this progression; an exercise's own target comes first.</p>
+    <p class="scheme-help">Target is always the real weight. It counts for every exercise that follows this progression, except one with its own.</p>
     <p class="scheme-help">Your workouts change when you press Update workouts. You see what will change first.</p>`;
 }
 
@@ -292,11 +301,13 @@ function onChange(e) {
   if (el.dataset.field) {
     const group = scheme.weeks[indexOf(el, 'week')].sessions[indexOf(el, 'session')].groups[indexOf(el, 'group')];
     change(() => setGroupField(group, el.dataset.field, el.value));
-    if (el.dataset.field === 'kind') page.querySelector('.scheme-settings').innerHTML = settingsHtml(); // the test may have come or gone
+    if (el.dataset.field === 'kind') { draw(); return; } // other fields, and the test may have come or gone
     const row = el.closest('tr');
     row.className = `scheme-group-${group.kind}`;
-    const shown = { sets: num(group.sets), reps: repsValue(group), hold: num(group.hold), rpe: group.rpe == null ? '' : `${group.rpe}${group.rpeOpen ? '+' : ''}`, percent: group.percent == null ? '' : Math.round(group.percent * 1000) / 10, targetKg: num(group.targetKg) };
+    const shown = { sets: num(group.sets), reps: repsValue(group), hold: num(group.hold), rpe: group.rpe == null ? '' : `${group.rpe}${group.rpeOpen ? '+' : ''}`, percent: group.percent == null ? '' : Math.round(group.percent * 1000) / 10, percentOfTop: part(group.percentOfTop), targetKg: num(group.targetKg) };
     row.querySelectorAll('input').forEach((input) => { input.value = shown[input.dataset.field]; });
+    const { groups } = scheme.weeks[indexOf(el, 'week')].sessions[indexOf(el, 'session')];
+    row.parentElement.querySelectorAll('[data-field="targetKg"]').forEach((input, i) => { input.placeholder = fromTop(groups[i], groups) ?? '–'; });
     drawOverview();
   } else if (el.hasAttribute('data-session-note')) {
     change(() => { scheme.weeks[indexOf(el, 'week')].sessions[indexOf(el, 'session')].note = el.value.trim(); });
@@ -314,16 +325,19 @@ function onChange(e) {
 
 // No number of sets means the reps are the day's total, in as many sets as it takes.
 function setGroupField(group, field, value) {
-  if (field === 'kind') group.kind = value;
+  if (field === 'kind') {
+    group.kind = value;
+    if (value !== 'backoff') group.percentOfTop = null;
+  }
   else if (field === 'reps' || field === 'sets') {
     const range = field === 'reps' ? parseRange(value) : group.reps || (group.totalReps ? { min: group.totalReps, max: group.totalReps } : null);
     if (field === 'sets') group.sets = parseNumber(value, 'sets');
     if (range) delete group.repsText;
     group.reps = group.sets ? range : null;
     group.totalReps = group.sets ? null : range?.max ?? null;
-  } else if (field === 'percent') {
-    const percent = parseNumber(value, 'percent');
-    group.percent = percent == null ? null : percent / 100;
+  } else if (field === 'percent' || field === 'percentOfTop') {
+    const percent = parseNumber(value, field);
+    group[field] = percent == null ? null : percent / 100;
   } else {
     group[field] = parseNumber(value, field);
     if (field === 'rpe') group.rpeOpen = group.rpe != null && /\+\s*$/.test(value);

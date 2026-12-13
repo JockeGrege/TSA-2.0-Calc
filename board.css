@@ -148,12 +148,6 @@ body.board-open { overflow: hidden; }
 .board-dialog .board-actions { justify-content: flex-end; margin: 16px 0 0; }
 .board-dialog [data-undo] { margin-right: auto; }
 .board-changes { flex: 1; min-height: 0; overflow-y: auto; margin: 12px 0; }
-.board-changes h2 { margin: 24px 0 0; font-size: 1rem; }
-.board-changes h3 { margin: 14px 0 4px; font-size: 0.92rem; }
-.board-changes ul { list-style: none; margin: 0; padding: 0; }
-.board-changes li { display: flex; gap: 14px; padding: 5px 0; border-top: 1px solid var(--border); font-size: 0.88rem; }
-.board-changes li span:first-child { flex: none; width: 104px; color: var(--text-muted); }
-.board-changes s { color: var(--text-muted); }
 .board-select, .board-textarea { width: 100%; margin-bottom: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); color: var(--text); font: inherit; font-size: 0.9rem; }
 .board-textarea { display: block; line-height: 1.5; resize: vertical; }
 .board-text { color: var(--text-muted); white-space: pre-line; overflow-wrap: anywhere; }

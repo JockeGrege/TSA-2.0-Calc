@@ -4,12 +4,13 @@
 // exercise: { id, name, category, instructions, sides: 'both' | 'each' }
 // scheme:   { id, name, category, method, rules, weeks: [{ week, sessions: [{ day, groups: [group] }] }] }
 //   A session is one training day. A group is a number of equal sets:
-//   { kind: 'top' | 'backoff' | 'work' | 'test', sets, reps: { min, max }, totalReps, hold, rpe, rpeOpen, percent }
+//   { kind: 'top' | 'backoff' | 'work' | 'test', sets, reps: { min, max }, totalReps, hold, rpe, rpeOpen, percent, percentOfTop }
+//   percentOfTop: a back-off's weight, as a part (0-1) of the top set's that day.
 //   Own schemes also have: locked, repeat (start over until the block is full) and note, and from: the worked-out scheme it
 //   started as. A session can have a note too.
-//   In a group, targetKg is the real weight, never a machine's stack.
-// link:     { exerciseId, schemeId, repOverrides, planned, plannedBasis }
-//   repOverrides and planned are keyed "week-session-group" (session and group counted from 0).
+//   In a group and in a workout line, targetKg is the real weight, never a machine's stack.
+// link:     { exerciseId, schemeId, overrides, planned, plannedBasis }
+//   overrides: what this exercise does differently, such as { reps } or { rpe, targetKg }. It and planned are keyed "week-session-group" (session and group counted from 0).
 
 export const SCHEMA_VERSION = 1;
 const ORIGINAL = 'original';
@@ -28,10 +29,17 @@ export function parseReps(text) {
   return { reps: { min: Number(m[1]), max: Number(m[2] ?? m[1]) }, hold: m[3] ? Number(m[3]) : null };
 }
 
+// "Back-off ~85% of top set" in the note counts, until the line has a value of its own (null is one too).
+function partOfTop(ex) {
+  if (ex.percentOfTop !== undefined) return ex.percentOfTop;
+  const m = String(ex.note ?? '').match(/(\d+(?:\.\d+)?)% of (?:the )?top set/i);
+  return m ? Number(m[1]) / 100 : null;
+}
+
 export function parseGroup(ex) {
   const parsed = parseReps(ex.reps);
   const sets = parseInt(ex.sets, 10) || null;
-  const group = { kind: 'work', sets, reps: parsed?.reps ?? null, totalReps: null, hold: parsed?.hold ?? null, rpe: null, rpeOpen: false, percent: null };
+  const group = { kind: 'work', sets, reps: parsed?.reps ?? null, totalReps: null, hold: parsed?.hold ?? null, rpe: null, rpeOpen: false, percent: null, percentOfTop: partOfTop(ex) };
   if (!parsed) group.repsText = String(ex.reps ?? '');
   // No number of sets: the reps are a total for the day, in as many sets as it takes.
   if (!sets && parsed) { group.totalReps = parsed.reps.max; group.reps = null; }
@@ -107,7 +115,7 @@ function markTopSet({ groups }) {
 // progressions that only differ in their rep ranges.
 function signature(weeks, { withReps = true } = {}) {
   return JSON.stringify(weeks.map((w) => [w.week, w.sessions.map((s) => s.groups.map((g) =>
-    [g.kind, g.sets, withReps ? g.reps : null, withReps ? g.repsText : null, g.totalReps, g.hold, g.rpe, g.rpeOpen, g.percent]))]));
+    [g.kind, g.sets, withReps ? g.reps : null, withReps ? g.repsText : null, g.totalReps, g.hold, g.rpe, g.rpeOpen, g.percent, g.percentOfTop]))]));
 }
 
 function methodOf(weeks, rules) {
@@ -130,12 +138,12 @@ export function originalLibrary(program) {
     const same = schemes.find((s) => signature(s.weeks) === signature(weeks));
     if (same) {
       same.name += ` / ${name}`;
-      links.push({ exerciseId, schemeId: same.id, repOverrides: {}, planned: {}, plannedBasis: null });
+      links.push({ exerciseId, schemeId: same.id, overrides: {}, planned: {}, plannedBasis: null });
       continue;
     }
     const id = `tsa-scheme-${slug(name)}`;
     schemes.push({ id, name: `TSA ${name}`, category: ORIGINAL, method: methodOf(weeks), rules: null, weeks });
-    links.push({ exerciseId, schemeId: id, repOverrides: {}, planned: {}, plannedBasis: null });
+    links.push({ exerciseId, schemeId: id, overrides: {}, planned: {}, plannedBasis: null });
   }
   return { exercises, schemes, links };
 }
@@ -191,10 +199,11 @@ export function analyzeProfile(profile, program) {
     const planned = {};
     entries.forEach(({ key, note }) => { if (note.target != null) planned[key] = note.target; });
     const link = {
-      exerciseId, schemeId: null, repOverrides: {}, planned,
+      exerciseId, schemeId: null, overrides: {}, planned,
       // A weight read off a machine isn't the real weight until that machine has been measured.
       plannedBasis: !Object.keys(planned).length ? null : entries.some((e) => e.note.onStack) ? 'displayed' : 'unknown'
     };
+    entries.forEach(({ key, ex }) => { if (ex.targetKg != null) link.overrides[key] = { targetKg: ex.targetKg }; });
     links.push(link);
 
     const originalMatch = findOriginalScheme(original, known, weeks);
@@ -207,7 +216,7 @@ export function analyzeProfile(profile, program) {
       && signature(s.weeks, { withReps: false }) === signature(weeks, { withReps: false }));
     if (similar) {
       link.schemeId = similar.id;
-      link.repOverrides = differentReps(similar.weeks, weeks);
+      for (const [key, reps] of Object.entries(differentReps(similar.weeks, weeks))) link.overrides[key] = { reps, ...link.overrides[key] };
       continue;
     }
 
@@ -249,8 +258,8 @@ function differentReps(base, weeks) {
 }
 
 // ========== A PROFILE'S OWN CHOICES ==========
-// stored: the profile's links field, { exerciseId: { schemeId, reps } }, for exercises the person connected to another
-// scheme than the one their program gives. reps: the exercise's own rep ranges, see choiceFor(). An own scheme that started
+// stored: the profile's links field, { exerciseId: { schemeId, own } }, for exercises the person connected to another
+// scheme than the one their program gives. own: what the exercise does differently, see ownValues(). An own scheme that started
 // as a worked-out one has that one's id in "from". The planned weights in the workouts' notes still count in the weeks that
 // have the same shape as in the workouts.
 // A scheme that no longer exists is ignored, which takes the exercise back to what its program gives.
@@ -259,11 +268,13 @@ export function applyChoices(found, stored, available) {
     const choice = stored?.[link.exerciseId];
     const scheme = choice && available.find((s) => s.id === choice.schemeId);
     if (!scheme) return link;
-    const repOverrides = {};
-    for (const [key, { base, own }] of Object.entries(choice.reps || {})) {
+    const overrides = {};
+    const weeks = blockWeeks(scheme);
+    for (const [key, fields] of Object.entries(choice.own || {})) {
       const [week, session, group] = key.split('-').map(Number);
-      const reps = scheme.weeks.find((w) => w.week === week)?.sessions[session]?.groups[group]?.reps;
-      if (sameRange(reps, base)) repOverrides[key] = own;
+      const current = weeks.find((w) => w.week === week)?.sessions[session]?.groups[group];
+      const valid = Object.entries(fields).filter(([name, { base }]) => current && stable(current[name] ?? null) === stable(base));
+      if (valid.length) overrides[key] = Object.fromEntries(valid.map(([name, { own }]) => [name, own]));
     }
     const source = found.schemes.find((s) => s.id === link.schemeId);
     const shape = (s, week) => signature(s.weeks.filter((w) => w.week === week), { withReps: false });
@@ -271,31 +282,51 @@ export function applyChoices(found, stored, available) {
       const week = Number(key.split('-')[0]);
       return shape(source, week) === shape(scheme, week);
     }));
-    return { exerciseId: link.exerciseId, schemeId: scheme.id, repOverrides, planned, plannedBasis: link.plannedBasis, chosen: true };
+    return { exerciseId: link.exerciseId, schemeId: scheme.id, overrides, planned, plannedBasis: link.plannedBasis, chosen: true };
   });
   const used = new Set(links.map((l) => l.schemeId));
   return { exercises: found.exercises, schemes: found.schemes.filter((s) => used.has(s.id)), links };
 }
 
-const sameRange = (a, b) => !!a && !!b && a.min === b.min && a.max === b.max;
+// The database doesn't keep the order of an object's fields.
+export const stable = (value) => JSON.stringify(value, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
 
-// What to store in links for an exercise that follows a worked-out scheme, once that scheme is saved under its own id. Its
-// own rep ranges are kept with the scheme's range they replace, so they give way once the person changes that one.
-export function choiceFor(link, scheme, schemeId) {
-  const reps = Object.fromEntries(Object.entries(link.repOverrides).map(([key, own]) => {
-    const [week, session, group] = key.split('-').map(Number);
-    return [key, { base: scheme.weeks.find((w) => w.week === week).sessions[session].groups[group].reps, own }];
-  }));
-  return { schemeId, reps };
+// What an exercise does differently from a group of its scheme, as stored in links: { field: { base, own } }. base is the
+// scheme's value it replaces, so it gives way once the person changes that in the scheme.
+export function ownValues(group, values) {
+  return Object.fromEntries(Object.entries(values).filter(([name, own]) => stable(group[name] ?? null) !== stable(own ?? null))
+    .map(([name, own]) => [name, { base: group[name] ?? null, own: own ?? null }]));
 }
 
-// A group as a person would write it: "3×6-8 + 10 s hold @ RPE 8".
-export function describeGroup(g, reps = g.reps) {
+// What to store in links for an exercise that follows a worked-out scheme, once that scheme is saved under its own id.
+export function choiceFor(link, scheme, schemeId) {
+  const own = Object.fromEntries(Object.entries(link.overrides).map(([key, values]) => {
+    const [week, session, group] = key.split('-').map(Number);
+    return [key, ownValues(scheme.weeks.find((w) => w.week === week).sessions[session].groups[group], values)];
+  }));
+  return { schemeId, own };
+}
+
+// A profile's exercises, schemes and links, with the person's choices. given: the same as the program alone gives it.
+export function resolveProfile(profile, program, ownSchemes) {
+  const original = originalLibrary(program);
+  const given = analyzeProfile(profile, program);
+  const found = applyChoices(given, profile.links, [...ownSchemes, ...original.schemes]);
+  return {
+    given, found, original, links: found.links,
+    exercises: [...found.exercises, ...original.exercises],
+    schemes: [...found.schemes, ...ownSchemes, ...original.schemes]
+  };
+}
+
+export function describeGroup(g) {
+  const { reps } = g;
   const range = reps ? (reps.min === reps.max ? `${reps.min}` : `${reps.min}-${reps.max}`) : g.repsText || '';
   let text = g.totalReps ? `${g.totalReps} reps in total` : `${g.sets ?? '?'}×${range}`;
   if (g.hold) text += ` + ${g.hold} s hold`;
   if (g.percent != null) text += ` @ ${Math.round(g.percent * 1000) / 10}%`;
   if (g.rpe != null) text += ` @ RPE ${g.rpe}${g.rpeOpen ? '+' : ''}`;
+  if (g.percentOfTop != null) text += `, ${Math.round(g.percentOfTop * 1000) / 10}% of top set`;
   if (g.targetKg != null) text += `, ${g.targetKg} kg`;
   return text;
 }
@@ -396,6 +427,7 @@ export function addGroup(session, kind) {
   const before = session.groups.at(-1);
   const group = before ? { ...structuredClone(before), kind, totalReps: null } : newGroup(kind);
   group.reps ??= { min: 8, max: 12 };
+  if (kind !== 'backoff') group.percentOfTop = null;
   delete group.repsText;
   if (kind === 'top') {
     group.sets = 1;
@@ -403,14 +435,14 @@ export function addGroup(session, kind) {
   } else {
     if (kind === 'backoff') {
       group.sets = 3;
-      if (before?.targetKg) group.targetKg = Math.round(before.targetKg * 0.85 * 2) / 2;
+      if (before?.targetKg) Object.assign(group, { targetKg: null, percentOfTop: before.percentOfTop ?? 0.85 });
       if (before?.percent) group.percent = Math.round((before.percent - 0.05) * 1000) / 1000;
     }
     session.groups.push(group);
   }
 }
 
-const LIMITS = { sets: [1, 20], reps: [1, 100], hold: [0, 600], rpe: [1, 10], percent: [1, 120], targetKg: [0, 1000], increment: [0, 50] };
+const LIMITS = { sets: [1, 20], reps: [1, 100], hold: [0, 600], rpe: [1, 10], percent: [1, 120], percentOfTop: [1, 120], targetKg: [0, 1000], increment: [0, 50] };
 
 // "22,5" -> 22.5. Empty or not a number: null. Anything else is kept within what makes sense for the field.
 export function parseNumber(text, field) {

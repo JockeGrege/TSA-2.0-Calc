@@ -95,9 +95,9 @@ test('armwrestling exercises are grouped by their actual progression', () => {
 test('each exercise keeps its own rep ranges, planned weights and left/right setting', () => {
   const { exercises, links } = analyzeProfile(armwrestlingBlock(), PROGRAM);
   const link = (id) => links.find((l) => l.exerciseId === id);
-  assert.deepEqual(link('ex-aw-rising').repOverrides['1-0-0'], { min: 8, max: 12 });
-  assert.equal(link('ex-aw-rising').repOverrides['5-0-0'], undefined); // the same in both
-  assert.deepEqual(link('ex-aw-pronation').repOverrides, {});
+  assert.deepEqual(link('ex-aw-rising').overrides['1-0-0'].reps, { min: 8, max: 12 });
+  assert.equal(link('ex-aw-rising').overrides['5-0-0'], undefined); // the same in both
+  assert.deepEqual(link('ex-aw-pronation').overrides, {});
   assert.equal(link('ex-aw-pronation').planned['3-0-0'], 13);
   assert.equal(link('ex-aw-back-pressure').plannedBasis, 'displayed');
   assert.equal(link('ex-aw-supination').plannedBasis, 'unknown');
@@ -195,9 +195,9 @@ test('after editing a worked-out scheme, an exercise keeps its own rep ranges un
   const stored = { 'ex-aw-rising': choice, 'ex-aw-pronation': { schemeId: 'mine' } };
   const { links, schemes } = applyChoices(found, stored, [edited]);
   const rising = links.find((l) => l.exerciseId === 'ex-aw-rising');
-  assert.deepEqual(rising.repOverrides['1-0-0'], { min: 8, max: 12 });
-  assert.deepEqual(rising.repOverrides['2-0-0'], { min: 8, max: 12 });
-  assert.equal(rising.repOverrides['3-0-0'], undefined);
+  assert.deepEqual(rising.overrides['1-0-0'].reps, { min: 8, max: 12 });
+  assert.deepEqual(rising.overrides['2-0-0'].reps, { min: 8, max: 12 });
+  assert.equal(rising.overrides['3-0-0'], undefined);
   assert.equal(rising.planned['2-0-0'], undefined); // planned for other sets than these
   assert.equal(rising.planned['3-0-0'], 13);
   assert.ok(!schemes.some((s) => s.id === from)); // replaced by the edited one
@@ -234,7 +234,7 @@ test('a top set goes first, and a back-off starts lighter than the top set', () 
   addGroup(session, 'top');
   session.groups.splice(1, 1);
   addGroup(session, 'backoff');
-  assert.deepEqual(session.groups.map((g) => [g.kind, g.sets, g.targetKg, g.percent]), [['top', 1, 40, 0.75], ['backoff', 3, 34, 0.7]]);
+  assert.deepEqual(session.groups.map((g) => [g.kind, g.sets, g.targetKg, g.percentOfTop, g.percent]), [['top', 1, 40, null, 0.75], ['backoff', 3, null, 0.85, 0.7]]);
 });
 
 test('numbers can be typed with a comma, and stay within reason', () => {

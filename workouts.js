@@ -1,7 +1,11 @@
-// Carries the board's progressions over to a profile's workouts, and back again for Undo. Pure functions, like library.js.
-// Only exercises the person connected or whose progression they edited can differ from it (link.chosen), and only lines
-// that differ are touched. A line with a log is left alone, so the log keeps saying what it was an answer to.
-import { blockWeeks, collectExercises, originalLibrary, parseGroup } from './library.js';
+// The connection between a profile's workouts and its progressions, both ways. Pure functions, like library.js.
+// To the workouts: planWorkouts() and undoWorkouts(). Only exercises the person connected or whose progression they edited
+// can differ from it (link.chosen), and only lines that differ are touched. A line with a log is left alone unless asked,
+// so the log keeps saying what it was an answer to.
+// From a workout: progressionOf(), then keepOwn() or changeProgression(). connectExercises() is for either side.
+import {
+  blockWeeks, choiceFor, collectExercises, copyScheme, escapeHtml, originalLibrary, ownValues, parseGroup, resolveProfile, stable
+} from './library.js';
 
 const LINE_KINDS = { top: ' - top set', backoff: ' - back-off' };
 const hasLog = (log) => !!log && Object.values(log).some((v) => v !== '' && v != null);
@@ -9,7 +13,8 @@ const dayKey = (week, dayIdx) => `${week}-${dayIdx}`;
 
 // The fields of a workout line that a group of sets decides. A line can't hold both a percentage and an RPE, so then the
 // RPE is only in its text.
-function lineFields(group, reps) {
+function lineFields(group) {
+  const { reps } = group;
   const range = reps ? (reps.min === reps.max ? `${reps.min}` : `${reps.min}-${reps.max}`) : group.repsText ?? '';
   const rpe = group.rpe == null ? '' : `RPE ${group.rpe}${group.rpeOpen ? '+' : ''}`;
   const percent = group.percent == null ? '' : `${Math.round(group.percent * 1000) / 10}%`;
@@ -19,7 +24,9 @@ function lineFields(group, reps) {
     intensity: [percent, rpe].filter(Boolean).join(', '),
     type: percent ? 'percentage' : rpe ? 'rpe' : 'other',
     percent: group.percent ?? null,
-    rpe: percent ? null : group.rpe ?? null
+    rpe: percent ? null : group.rpe ?? null,
+    ...(group.targetKg == null ? {} : { targetKg: group.targetKg }),
+    ...(group.percentOfTop == null ? {} : { percentOfTop: group.percentOfTop })
   };
 }
 
@@ -27,16 +34,30 @@ function lineFields(group, reps) {
 function sameSets(line, fields) {
   const facts = ({ kind, ...group }) => JSON.stringify(group);
   if (facts(parseGroup(line)) !== facts(parseGroup(fields))) return false;
+  if ((line.targetKg ?? null) !== (fields.targetKg ?? null)) return false;
   return !fields.intensity.includes(', ') || line.intensity === fields.intensity;
 }
 
-export const describeLine = (l) => `${l.sets ? `${l.sets}×` : ''}${l.reps || '?'}${l.sets ? '' : ' reps in total'}${l.type === 'other' || !l.intensity ? '' : ` @ ${l.type === 'percentage' && l.percent != null && !l.intensity.includes('RPE') ? `${Math.round(l.percent * 1000) / 10}%` : l.intensity}`}`;
+// Takes out a target or part of the top set that the progression doesn't have, also one that's only in the note.
+const withFields = (line, fields) => ({
+  ...line,
+  ...(line.targetKg == null ? {} : { targetKg: null }),
+  ...(parseGroup(line).percentOfTop == null ? {} : { percentOfTop: null }),
+  ...fields
+});
 
-// graph: { exercises, schemes, links } as on the board. only: limit it to these exercise ids.
+const percentText = (part) => (part == null ? '' : `, ${Math.round(part * 1000) / 10}% of top set`);
+
+export const describeLine = (l) => `${l.sets ? `${l.sets}×` : ''}${l.reps || '?'}${l.sets ? '' : ' reps in total'}${l.type === 'other' || !l.intensity ? '' : ` @ ${l.type === 'percentage' && l.percent != null && !l.intensity.includes('RPE') ? `${Math.round(l.percent * 1000) / 10}%` : l.intensity}`}${percentText(parseGroup(l).percentOfTop)}${l.targetKg == null ? '' : `, ${l.targetKg} kg`}`;
+
+// graph: { exercises, schemes, links } as on the board. only: limit it to these exercise ids. sets: limit it to one group of the
+// scheme, "week-session-group". logged: also change lines that have a log (never remove them).
 // Returns { changes, kept, data, undo }. changes and kept (lines left alone because they're logged):
 //   [{ exerciseId, name, week, day, before, after }], where before is null for a new line and after null for a removed one.
 // data is what to save in the profile; undo goes with it, for undoWorkouts().
-export function planWorkouts(profile, program, graph, only = null) {
+// places: "week-day-line" -> { exerciseId, schemeId, key, source }, for every line that has a group in its scheme. key is the
+// group's place in the block, source in the scheme (another week, if the scheme repeats).
+export function planWorkouts(profile, program, graph, { only = null, sets = null, logged = false } = {}) {
   const weekNumbers = Object.keys(program).map(Number).sort((a, b) => a - b);
   const days = new Map(); // "week-day" -> [{ line, was }], was: its position in the day before
   const dayOf = (week, dayIdx) => {
@@ -50,9 +71,10 @@ export function planWorkouts(profile, program, graph, only = null) {
   const touched = new Set();
   const changes = [];
   const kept = [];
+  const places = {};
 
   for (const link of graph.links) {
-    if (!link.chosen || (only && !only.includes(link.exerciseId))) continue;
+    const live = link.chosen && (!only || only.includes(link.exerciseId));
     const exercise = graph.exercises.find((e) => e.id === link.exerciseId);
     const scheme = graph.schemes.find((s) => s.id === link.schemeId);
     const { name, entries } = collected.get(exercise.name);
@@ -75,32 +97,34 @@ export function planWorkouts(profile, program, graph, only = null) {
     for (const week of weekNumbers) {
       const sessions = planned.get(week)?.sessions ?? [];
       const { matched, unused } = matchDays(sessions, daysIn(week), () => nearestDays(week, weekNumbers, daysIn), program[week].days.length);
-      unused.forEach((dayIdx) => slots.filter((s) => s.week === week && s.dayIdx === dayIdx).forEach((s) => remove(week, dayIdx, s.slot)));
+      if (live && !sets) unused.forEach((dayIdx) => slots.filter((s) => s.week === week && s.dayIdx === dayIdx).forEach((s) => remove(week, dayIdx, s.slot)));
 
       sessions.forEach((session, si) => {
         const dayIdx = matched[si];
         if (dayIdx === undefined) return; // more training days than the week has
         const mine = slots.filter((s) => s.week === week && s.dayIdx === dayIdx);
         const pairs = matchGroups(session.groups, mine);
-        mine.filter((s) => !pairs.includes(s)).forEach((s) => remove(week, dayIdx, s.slot));
+        const keys = session.groups.map((_, gi) => ({ key: `${week}-${si}-${gi}`, source: `${planned.get(week).repeats ?? week}-${si}-${gi}` }));
+        pairs.forEach((p, gi) => { if (p) places[`${week}-${dayIdx}-${p.exIdx}`] = { exerciseId: exercise.id, schemeId: scheme.id, ...keys[gi] }; });
+        if (!live) return;
+        if (!sets) mine.filter((s) => !pairs.includes(s)).forEach((s) => remove(week, dayIdx, s.slot));
         const list = dayOf(week, dayIdx);
         let previous = null;
         session.groups.forEach((group, gi) => {
-          const reps = link.repOverrides[`${planned.get(week).repeats ?? week}-${si}-${gi}`] ?? group.reps;
-          const fields = lineFields(group, reps);
           const present = pairs[gi];
+          if (sets && (!present || keys[gi].source !== sets)) return;
+          const fields = lineFields({ ...group, ...link.overrides[keys[gi].key] });
           const lineName = isOriginal ? null : name + (LINE_KINDS[group.kind] || '');
           if (present) {
             previous = present.slot;
             const { line } = previous;
             const after = {
-              ...line,
-              ...(sameSets(line, fields) ? {} : fields),
+              ...(sameSets(line, fields) ? line : withFields(line, fields)),
               // The name only says top set or back-off where it did before, or where that changed.
               name: lineName && present.kind !== group.kind ? lineName : line.name
             };
             if (after.name === line.name && sameSets(line, fields)) return;
-            if (isLogged(week, dayIdx, previous)) { note(kept, previous, week, dayIdx, after); return; }
+            if (!logged && isLogged(week, dayIdx, previous)) { note(kept, previous, week, dayIdx, after); return; }
             note(changes, previous, week, dayIdx, after);
             previous.line = after;
           } else {
@@ -129,7 +153,7 @@ export function planWorkouts(profile, program, graph, only = null) {
     undo[key] = { before: profile.customExercises?.[key] ?? null, after, was: list.map((x) => x.was) };
     customExercises[key] = after;
   }
-  return { changes, kept, data: { customExercises, logs }, undo };
+  return { changes, kept, data: { customExercises, logs }, undo, places };
 }
 
 // Puts the days of the last update back. A day that was changed since, or with a log in a line the update added, stays.
@@ -158,9 +182,6 @@ function moveLogs(logs, previous, key, was) {
     if (log) logs[`${key}-${i}`] = log;
   });
 }
-
-// The database doesn't keep the order of an object's fields.
-const stable = (lines) => JSON.stringify(lines, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
 
 // Which day of the week each training day of the progression falls on. The exercise stays on the days it's on.
 function matchDays(sessions, present, nearest, dayCount) {
@@ -191,4 +212,130 @@ function matchGroups(groups, mine) {
     return i < 0 ? undefined : take(i);
   });
   return pairs.map((p) => p ?? (free.length ? take(0) : undefined));
+}
+
+// ========== FROM A WORKOUT TO ITS PROGRESSION ==========
+// The sets a workout line asks for, as a group of a scheme.
+function lineValues(line) {
+  const { kind, ...values } = parseGroup(line);
+  return { ...values, repsText: values.repsText ?? null, targetKg: line.targetKg ?? null };
+}
+export { resolveProfile };
+export const sameLineSets = (a, b) => stable(lineValues(a)) === stable(lineValues(b));
+
+// The progression behind one workout line: { resolved, exercise, scheme, group, place, users }, or null if it has none.
+// editable: whether the line's sets can be kept or changed there. Not for an original program's exercise on its own
+// original scheme: that line simply becomes different from the original.
+export function progressionOf(profile, program, ownSchemes, week, dayIdx, exIdx) {
+  const resolved = resolveProfile(profile, program, ownSchemes);
+  const place = planWorkouts(profile, program, resolved, { only: [] }).places[`${week}-${dayIdx}-${exIdx}`];
+  if (!place) return null;
+  const link = resolved.links.find((l) => l.exerciseId === place.exerciseId);
+  const scheme = resolved.schemes.find((s) => s.id === place.schemeId);
+  return {
+    resolved, place, scheme, group: { ...groupAt(scheme, place.source), ...link.overrides[place.key] },
+    exercise: resolved.exercises.find((e) => e.id === place.exerciseId),
+    users: resolved.links.filter((l) => l.schemeId === scheme.id).map((l) => l.exerciseId),
+    editable: !!link.chosen || scheme.category !== 'original',
+    locked: !!scheme.locked || scheme.category === 'original'
+  };
+}
+
+function groupAt(scheme, key) {
+  const [week, session, group] = key.split('-').map(Number);
+  return scheme.weeks.find((w) => w.week === week).sessions[session].groups[group];
+}
+
+// Saves a worked-out scheme as one of the person's own: what to store for the exercises that follow it. Their workouts
+// and the program stay as they are.
+export function adoptScheme(links, resolvedLinks, source, id) {
+  const choices = resolvedLinks.filter((l) => l.schemeId === source.id).map((l) => [l.exerciseId, choiceFor(l, source, id)]);
+  return { ...links, ...Object.fromEntries(choices) };
+}
+
+// The scheme of a line as one that can be stored, with the links that go with it.
+function asOwn({ resolved, scheme }, links, newId) {
+  if (!resolved.found.schemes.includes(scheme)) return { scheme, links: { ...links }, isNew: false };
+  const own = { ...copyScheme(scheme, newId(), scheme.name), from: scheme.id };
+  return { scheme: own, links: adoptScheme(links, resolved.links, scheme, own.id), isNew: true };
+}
+const uuid = () => crypto.randomUUID();
+
+// The line's new sets count for this exercise only. Returns { links, schemes }: what to store, schemes being changed ones.
+export function keepOwn(progression, links, line, newId = uuid) {
+  const { place } = progression;
+  const result = asOwn(progression, links, newId);
+  const choice = result.links[place.exerciseId];
+  const own = { ...choice.own, [place.key]: ownValues(groupAt(result.scheme, place.source), lineValues(line)) };
+  if (!Object.keys(own[place.key]).length) delete own[place.key];
+  result.links[place.exerciseId] = { ...choice, own };
+  return { links: result.links, schemes: result.isNew ? [result.scheme] : [] };
+}
+
+// The line's new sets go into the progression, for every exercise that follows it.
+export function changeProgression(progression, links, line, newId = uuid) {
+  const { place } = progression;
+  const result = asOwn(progression, links, newId);
+  const scheme = structuredClone(result.scheme);
+  const group = groupAt(scheme, place.source);
+  Object.assign(group, lineValues(line));
+  if (group.repsText == null) delete group.repsText;
+  const choice = result.links[place.exerciseId];
+  const { [place.key]: _, ...own } = choice.own || {};
+  result.links[place.exerciseId] = { ...choice, own };
+  return { links: result.links, schemes: [scheme] };
+}
+
+// ========== CONNECTING ==========
+// Connects exercises to a scheme, in this profile only. null: back to what the program gives. Returns { links, schemes }:
+// what to store, schemes being worked-out ones that now have to be saved. newId(scheme) gives such a scheme's id.
+export function connectExercises(profile, program, ownSchemes, exerciseIds, schemeId, newId = uuid) {
+  const { given, found, links: current } = resolveProfile(profile, program, ownSchemes);
+  const givenLink = (id) => given.links.find((l) => l.exerciseId === id);
+  const worked = (id) => found.schemes.find((s) => s.id === id);
+  const startedAs = (id) => ownSchemes.find((s) => s.from && s.from === givenLink(id).schemeId);
+  // Back on the scheme that began as its own, an exercise gets its own values back.
+  const choice = (id, to) => {
+    const source = given.schemes.find((s) => s.id === givenLink(id).schemeId);
+    return source && startedAs(id)?.id === to ? choiceFor(givenLink(id), source, to) : { schemeId: to };
+  };
+  const schemes = [];
+  let links = { ...profile.links };
+  const adopt = (source) => {
+    const own = { ...copyScheme(source, newId(source), source.name), from: source.id };
+    schemes.push(own);
+    links = adoptScheme(links, current, source, own.id);
+    return own.id;
+  };
+  let target = schemeId;
+  if (target && worked(target) && !exerciseIds.every((id) => givenLink(id).schemeId === target)) target = adopt(worked(target));
+  if (target) {
+    // A worked-out scheme exists only while an exercise follows it. Keep one that is left by its last, so it can be used again.
+    const left = new Set(current.filter((l) => exerciseIds.includes(l.exerciseId)).map((l) => l.schemeId));
+    left.forEach((id) => {
+      if (id !== schemeId && worked(id) && current.every((l) => l.schemeId !== id || exerciseIds.includes(l.exerciseId))) adopt(worked(id));
+    });
+  }
+  exerciseIds.forEach((id) => {
+    const to = target ?? (links[id]?.schemeId !== startedAs(id)?.id ? startedAs(id)?.id : null);
+    if (!to || givenLink(id).schemeId === to) delete links[id];
+    else links[id] = choice(id, to);
+  });
+  return { links, schemes };
+}
+
+// ========== SHOWING CHANGES ==========
+// A list of changes or kept from planWorkouts(), by exercise.
+export function changesHtml(items, exercises) {
+  return [...new Set(items.map((c) => c.exerciseId))].map((exerciseId) => {
+    const { name } = exercises.find((e) => e.id === exerciseId);
+    return `<h3>${escapeHtml(name)}</h3><ul>${items.filter((c) => c.exerciseId === exerciseId).map((c) => changeHtml(c, name)).join('')}</ul>`;
+  }).join('');
+}
+
+function changeHtml({ week, day, name, before, after }, exerciseName) {
+  const part = name === exerciseName ? '' : `${escapeHtml(name.split(' - ').at(-1))}: `;
+  const [was, now] = [before, after].map((l) => l && escapeHtml(describeLine(l)));
+  const text = !before ? `<b>${now}</b> added` : !after ? `<s>${was}</s> removed` : was === now ? `renamed to <b>${escapeHtml(after.name)}</b>` : `<s>${was}</s> → <b>${now}</b>`;
+  return `<li><span>Week ${week}, day ${day}</span> <span>${part}${text}</span></li>`;
 }
