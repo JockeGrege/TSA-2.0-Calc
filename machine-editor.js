@@ -11,37 +11,27 @@ const DELETE_ICON = '&times;';
 let app = null;       // see show()
 let root = null;
 let shown = '';       // which page and machine root holds
-let machines = null;  // all the person's machines, once loaded
-let owner = null;     // whose they are
+let machines = [];    // all the person's machines
 let machine = null;   // the one being edited. Its readings can have empty rows here
 let timer = null;     // a change waiting to be saved
 
 // Draws a page into main, unless it's there already: app.js draws again on every sync.
-// options: { uid, list(), save(machine), remove(id), toast(text, ms, action), open(id), askToDelete(name, yes) } askToDelete leaves
-// the editor after yes().
-export async function show(main, view, id, options) {
+// options: { uid, machines(), save(machine), remove(id), toast(text, ms, action), open(id), askToDelete(name, yes) }
+// machines() gives null until they're loaded. askToDelete leaves the editor after yes().
+export function show(main, view, id, options) {
+  const key = `${options.uid} ${view} ${id ?? ''}`;
+  const here = root && main.contains(root) && shown === key;
+  if (here && view === 'machine') return; // being edited
+  if (!here) save(); // the editor's last change
   app = options;
-  const key = `${app.uid} ${view} ${id ?? ''}`;
-  if (root && main.contains(root) && shown === key) return;
-  save();
-  if (owner !== app.uid) machines = null;
-  owner = app.uid;
-  shown = key;
+  const loaded = app.machines();
+  if (loaded) machines = loaded;
+  shown = loaded ? key : '';
   machine = null;
   root = document.createElement('div');
   root.className = 'machines';
   main.replaceChildren(root);
-  if (!machines) {
-    root.innerHTML = '<div class="empty-state"><p>Loading…</p></div>';
-    const loaded = await app.list().catch((e) => { console.warn('Could not load the machines', e); return null; });
-    if (shown !== key) return;
-    if (!loaded) {
-      root.innerHTML = '<div class="empty-state"><p>Could not load your machines. Check your connection and try again.</p></div>';
-      shown = '';
-      return;
-    }
-    machines = loaded.map((m) => ({ ...newMachine(m.id), ...m }));
-  }
+  if (!loaded) { root.innerHTML = '<div class="empty-state"><p>Loading…</p></div>'; return; }
   if (view === 'machines') drawList();
   else edit(id);
 }
@@ -348,7 +338,7 @@ function onClick(e) {
 }
 
 function restore(gone) {
-  machines.push(gone);
+  machines = [...machines, gone];
   app.save(gone);
   if (shown.endsWith(' machines ') && root.isConnected) drawList();
 }

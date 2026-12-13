@@ -361,12 +361,14 @@ export function renameExercise(profile, program, ownSchemes, exerciseId, text, n
   const { [exerciseId]: choice, ...others } = source ? adoptScheme(profile.links, current, source, schemes[0].id) : { ...profile.links };
   const { [exerciseId]: place, ...layout } = profile.boardLayout || {};
   const { [before]: e1rm, ...e1rms } = profile.e1rms || {};
+  const { [before]: machine, ...machines } = profile.machines || {};
   return {
     id, schemes,
     data: {
       customExercises,
       links: choice ? { ...others, [id]: choice } : others,
       ...(e1rm ? { e1rms: { ...e1rms, [name]: e1rm } } : {}),
+      ...(machine ? { machines: { ...machines, [name]: machine } } : {}),
       ...(profile.boardLayout ? { boardLayout: place ? { ...layout, [id]: place } : layout } : {})
     }
   };

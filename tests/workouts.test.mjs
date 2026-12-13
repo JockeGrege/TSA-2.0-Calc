@@ -222,6 +222,7 @@ test('a renamed exercise keeps its progression, place, logs and the other exerci
   assert.equal(resolveProfile(after, PROGRAM, schemes).links.find((l) => l.exerciseId === id).schemeId, 'mine');
   same(planWorkouts(after, PROGRAM, resolveProfile(after, PROGRAM, schemes)).changes, []);
   same(renameExercise({ ...profile, e1rms: { [CURL]: 40, Bench: 100 } }, PROGRAM, [], ID, 'Thick bar curl').data.e1rms, { Bench: 100, 'Thick bar curl': 40 });
+  same(renameExercise({ ...profile, machines: { [CURL]: 'stc' } }, PROGRAM, [], ID, 'Thick bar curl').data.machines, { 'Thick bar curl': 'stc' });
   const back = renameExercise(after, PROGRAM, schemes, id, CURL);
   same([back.id, back.schemes, back.data.customExercises, back.data.boardLayout], [ID, [], profile.customExercises, profile.boardLayout]);
 });

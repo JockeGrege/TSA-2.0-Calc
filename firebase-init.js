@@ -350,9 +350,11 @@ function machineDocRef(uid, machineId) {
   return doc(db, "users", uid, "equipment", machineId);
 }
 
-async function listMachines(uid) {
-  const snap = await readDocs(collection(db, "users", uid, "equipment"), { allowEmpty: true });
-  return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+// Calls back with all of them: the device's copy first, then after every change, also from another device.
+function watchMachines(uid, callback) {
+  return onSnapshot(collection(db, "users", uid, "equipment"),
+    (snap) => callback(snap.docs.map((d) => ({ ...d.data(), id: d.id }))),
+    (e) => console.warn("Machines unavailable", e));
 }
 
 async function saveMachine(uid, machine) {
@@ -493,7 +495,7 @@ window.Firebase = {
   listSchemes,
   saveScheme,
   deleteScheme,
-  listMachines,
+  watchMachines,
   saveMachine,
   deleteMachine,
   loadExerciseDetails,

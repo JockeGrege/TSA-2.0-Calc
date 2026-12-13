@@ -48,8 +48,9 @@ export function profile(overrides = {}) {
 // search: the page's query string, e.g. a share link's.
 // signedIn: false opens the app without an account, as a share link's visitor may.
 // device: what the browser's localStorage holds from earlier visits.
+// machines: the account's machines.
 // slow: { id: ms } delays the first data of a profile. fire(type) triggers a window or document event.
-export async function startApp({ profiles, online = true, slow = {}, search = '', signedIn = true, device = {} }) {
+export async function startApp({ profiles, online = true, slow = {}, search = '', signedIn = true, device = {}, machines = [] }) {
   const stored = structuredClone(profiles);
   const elements = {};
   const element = (id) => (elements[id] ??= fakeElement());
@@ -85,6 +86,7 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
     listProfiles: async () => list(),
     setCurrentProfileId: async () => {},
     listSchemes: async () => [],
+    watchMachines: (uid, callback) => { callback(structuredClone(machines)); return () => {}; },
     loadProfileData: async (uid, id) => structuredClone(stored[id]),
     async setLinkSharing(uid, id, on) {
       const shareCode = on ? `code-${++codes}` : null;
