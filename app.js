@@ -113,6 +113,7 @@ const state = {
   // Custom program overrides: { "1-0-3": { name, sets, reps, ... } } keyed by week-dayIdx-exIdx
   // or full custom days stored
   customExercises: {}, // week -> dayIdx -> array of exercises (full override if present)
+  e1rms: {}, // exercise name -> its e1RM in real kg. Not for squat, bench and deadlift: those are in maxes
   logs: {}, // "week-dayIdx-exIdx" -> { weightUsed, repsDone, rpe }
   editing: null, // { week, dayIdx, exIdx } or 'add'
 
@@ -255,6 +256,13 @@ function estimate1RM(weight, reps, rpe) {
   }
   if (!percent || percent <= 0) return null;
   return Math.round((weight / percent) * 10) / 10;
+}
+
+// The weight for a set from an exercise's own e1RM: its percentage, or else the RPE chart at the set's lowest reps. The chart
+// stops at 12 reps and RPE 6; beyond that there's no weight rather than a guess. Also used by the board.
+function weightFromE1rm(e1rm, { percent, reps, rpe }) {
+  const part = percent ?? RPE_CHART[String(rpe)]?.[reps - 1];
+  return e1rm && part ? mround(e1rm * part, 0.5) : null;
 }
 
 function rpeColorClass(rpe) {
@@ -1969,6 +1977,7 @@ function updateBoard() {
         flushPendingSave();
         window.Firebase.saveProfileData(uid, id, data, { waitForServer: false });
       },
+      weightFromE1rm,
       toast: showToast,
       listSchemes: () => window.Firebase.listSchemes(uid),
       saveScheme: (scheme) => window.Firebase.saveScheme(uid, scheme),
@@ -2025,6 +2034,7 @@ function defaultProfileData() {
     },
     rounding: 2.5,
     customExercises: {},
+    e1rms: {},
     logs: {},
     plateSettings: defaultPlateSettings(),
     trackedLifts: {},
@@ -2069,6 +2079,8 @@ function applyProfileData(data) {
   state.maxes = data.maxes || defaults.maxes;
   state.rounding = Number(data.rounding) > 0 ? Number(data.rounding) : defaults.rounding;
   state.customExercises = data.customExercises || defaults.customExercises;
+  // Also from shared profiles and imported files, so only numbers are let in.
+  state.e1rms = Object.fromEntries(Object.entries(data.e1rms || {}).filter(([, kg]) => Number(kg) > 0).map(([name, kg]) => [name, Number(kg)]));
   state.logs = data.logs || defaults.logs;
   state.plateSettings = cleanPlateSettings(data.plateSettings);
   state.trackedLifts = cleanTrackedLifts(data.trackedLifts);
@@ -2497,6 +2509,7 @@ async function exportProfileHandler(profileId) {
       maxes: state.maxes,
       rounding: state.rounding,
       customExercises: state.customExercises,
+      e1rms: state.e1rms,
       logs: state.logs,
       plateSettings: state.plateSettings,
       trackedLifts: state.trackedLifts,
@@ -2513,6 +2526,7 @@ async function exportProfileHandler(profileId) {
       maxes: remote.maxes,
       rounding: remote.rounding,
       customExercises: remote.customExercises,
+      e1rms: remote.e1rms || {},
       logs: remote.logs,
       plateSettings: remote.plateSettings,
       trackedLifts: remote.trackedLifts,
@@ -2600,6 +2614,7 @@ async function importParsedProfile(parsed) {
     maxes: parsed.maxes || defaults.maxes,
     rounding: typeof parsed.rounding === 'number' ? parsed.rounding : defaults.rounding,
     customExercises: parsed.customExercises || {},
+    e1rms: parsed.e1rms || {},
     logs: parsed.logs || {},
     plateSettings: parsed.plateSettings || defaults.plateSettings,
     trackedLifts: parsed.trackedLifts || {},
@@ -2940,31 +2955,44 @@ function percentOfTop(ex) {
   return m ? Number(m[1]) / 100 : null;
 }
 
+// An exercise's name without its top set or back-off part, which is what its e1RM is stored under. Like splitName() in library.js.
+function exerciseName(name) {
+  const base = String(name ?? '').trim().replace(/\s+-\s+(top set|back-?off)$/i, '');
+  return base === 'Chest-supported Row' ? 'Chest Supported Row' : base;
+}
+const e1rmOf = (ex) => (ex.lift ? null : state.e1rms[exerciseName(ex.name)] ?? null);
+const weightOfLine = (ex, e1rm) => weightFromE1rm(e1rm, { percent: ex.percent, reps: parseInt(ex.sets, 10) ? parseInt(ex.reps, 10) : null, rpe: ex.rpe });
+
+// The weight for a line without a target of its own: a back-off's share of the top set, or else from the e1RM.
+const suggestedWeight = (exercises, exIdx, e1rm = e1rmOf(exercises[exIdx])) =>
+  weightFromTop(exercises, exIdx, e1rm) ?? weightOfLine(exercises[exIdx], e1rm);
+
 // What a back-off's share of the top set comes to, from that top set's target. Always real weight, never what was logged:
 // that can be a machine's stack.
-function weightFromTop(exercises, exIdx) {
+function weightFromTop(exercises, exIdx, e1rm) {
   const ex = exercises[exIdx];
   const part = percentOfTop(ex);
   if (part == null) return null;
-  const base = (name) => name.replace(/\s+-\s+(top set|back-?off)$/i, '');
-  const top = exercises.findLast((e, i) => i < exIdx && base(e.name) === base(ex.name) && percentOfTop(e) == null);
-  const target = top && (top.targetKg ?? noteRealTarget(top.note));
+  const top = exercises.findLast((e, i) => i < exIdx && exerciseName(e.name) === exerciseName(ex.name) && percentOfTop(e) == null);
+  const target = top && (top.targetKg ?? weightOfLine(top, e1rm) ?? noteRealTarget(top.note));
   return target ? mround(target * part, 0.5) : null;
 }
 
-// The target on a workout card, in real kg. A target of its own comes before a back-off's share of the top set.
+// The target on a workout card, in real kg. A target of its own comes before a back-off's share of the top set, and
+// that before the e1RM.
 function targetHtml(exercises, exIdx) {
   const ex = exercises[exIdx];
   const part = percentOfTop(ex);
-  const kg = ex.targetKg ?? weightFromTop(exercises, exIdx);
+  const kg = ex.targetKg ?? suggestedWeight(exercises, exIdx);
   const share = part == null ? '' : `${Math.round(part * 1000) / 10}% of top set`;
   if (kg == null) return share && `<div class="meta-item">${share}</div>`;
-  return `<div class="meta-item"><strong>${escapeHtml(kg)}</strong> kg real${share ? `, ${share}` : ' target'}</div>`;
+  return `<div class="meta-item"><strong>${escapeHtml(kg)}</strong> kg real${share ? `, ${share}` : ex.targetKg == null ? ', from e1RM' : ' target'}</div>`;
 }
 
 // Shared by openEditModal/openAddModal - `ex` supplies field values (an existing
 // exercise for Edit, a plain object of defaults for Add).
-function exerciseFormFieldsHtml(ex, fromTop = null) {
+function exerciseFormFieldsHtml(ex, suggested = null) {
+  const e1rm = e1rmOf(ex);
   return `
     <div class="form-group">
       <label>Name</label>
@@ -2984,10 +3012,14 @@ function exerciseFormFieldsHtml(ex, fromTop = null) {
       <label>Intensity (e.g. 75%, RPE 7, or leave blank)</label>
       <input type="text" id="edit-intensity" placeholder="RPE 7" value="${escapeHtml(ex.intensity || '')}" />
     </div>
+    <div class="form-group ${ex.lift ? 'hidden' : ''}" id="edit-e1rm-group">
+      <label>e1RM, real kg (this exercise, all weeks)</label>
+      <input type="text" inputmode="decimal" id="edit-e1rm" placeholder="—" value="${escapeHtml(e1rm ?? '')}" />
+    </div>
     <div class="form-row">
       <div class="form-group">
         <label>Target weight, real kg</label>
-        <input type="text" inputmode="decimal" id="edit-target" placeholder="${fromTop ?? '—'}" value="${escapeHtml(ex.targetKg ?? (percentOfTop(ex) == null ? noteRealTarget(ex.note) : null) ?? '')}" />
+        <input type="text" inputmode="decimal" id="edit-target" placeholder="${suggested ?? '—'}" value="${escapeHtml(ex.targetKg ?? (percentOfTop(ex) == null && suggested == null ? noteRealTarget(ex.note) : null) ?? '')}" />
       </div>
       <div class="form-group ${percentOfTop(ex) != null || /back-?off/i.test(ex.name || '') ? '' : 'hidden'}" id="edit-top-group">
         <label>% of top set</label>
@@ -3034,6 +3066,7 @@ function wireExerciseFormFieldListeners() {
   });
   document.getElementById('edit-lift').addEventListener('change', (e) => {
     document.getElementById('edit-tracked-group').classList.toggle('hidden', !!e.target.value);
+    document.getElementById('edit-e1rm-group').classList.toggle('hidden', !!e.target.value);
     if (e.target.value) document.getElementById('edit-tracked-new-group').classList.add('hidden');
   });
 }
@@ -3046,11 +3079,18 @@ function openEditModal(week, dayIdx, exIdx) {
   state.editing = { week, dayIdx, exIdx, mode: 'edit' };
 
   document.getElementById('modal-title').textContent = 'Edit Exercise';
-  document.getElementById('modal-body').innerHTML = '<div id="edit-progression"></div>' + exerciseFormFieldsHtml(ex, weightFromTop(exercises, exIdx)) + `
+  document.getElementById('modal-body').innerHTML = '<div id="edit-progression"></div>' + exerciseFormFieldsHtml(ex, suggestedWeight(exercises, exIdx)) + `
     <button class="btn btn-danger btn-block mt-4" onclick="deleteExercise()">Delete Exercise</button>
   `;
 
   wireExerciseFormFieldListeners();
+  // The weight it comes to shows in the target field, where a weight from the note gives way to it.
+  document.getElementById('edit-e1rm').addEventListener('input', (e) => {
+    const target = document.getElementById('edit-target');
+    const suggested = suggestedWeight(exercises, exIdx, parseFloat(e.target.value.replace(',', '.')) || null);
+    target.placeholder = suggested ?? '—';
+    if (suggested != null && ex.targetKg == null && Number(target.value) === noteRealTarget(ex.note)) target.value = '';
+  });
   if (ex.lift) document.getElementById('edit-tracked-group').classList.add('hidden');
 
   openModalOverlay();
@@ -3309,6 +3349,7 @@ function saveModalExercise() {
   if (target > 0 || old.targetKg != null) newEx.targetKg = target > 0 ? target : null;
   if (topPart > 0 || percentOfTop(old) != null) newEx.percentOfTop = topPart > 0 ? topPart / 100 : null;
 
+  if (!lift) saveE1rm(name, decimal('edit-e1rm'), mode);
   if (trackedSel === '__new__') saveState();
   if (mode === 'edit' && saveWithProgression(newEx, old)) return;
 
@@ -3322,6 +3363,16 @@ function saveModalExercise() {
   closeModal();
   render();
   showToast(mode === 'edit' ? 'Exercise updated' : 'Exercise added');
+}
+
+// Saved by itself, only when it changes. An empty field in the Add form says nothing about an exercise that already has one.
+function saveE1rm(name, value, mode) {
+  const key = exerciseName(name);
+  const kg = value > 0 ? value : null;
+  if ((state.e1rms[key] ?? null) === kg || (mode === 'add' && !kg)) return;
+  const { [key]: _, ...others } = state.e1rms;
+  state.e1rms = kg ? { ...others, [key]: kg } : others;
+  window.Firebase.saveProfileData(state.user.uid, state.profileId, { e1rms: state.e1rms }, { waitForServer: false });
 }
 
 function deleteExercise() {

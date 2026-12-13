@@ -145,7 +145,10 @@ function draw() {
           ${scheme.weeks.map(weekHtml).join('')}
           ${lastBodyWeek(scheme) < BLOCK_WEEKS ? '<button class="btn-add" data-do="add-week">+ Add week</button>' : ''}
         </fieldset>
-        <fieldset class="scheme-settings" ${locked ? 'disabled' : ''}>${settingsHtml()}</fieldset>
+        <div class="scheme-side">
+          ${e1rmsHtml()}
+          <fieldset class="scheme-settings" ${locked ? 'disabled' : ''}>${settingsHtml()}</fieldset>
+        </div>
       </div>
     </div>
     </div>`;
@@ -273,6 +276,14 @@ function settingsHtml() {
     <p class="scheme-help">Your workouts change when you press Update workouts. You see what will change first.</p>`;
 }
 
+// Each exercise has its own e1RM, so these aren't part of the progression: a lock doesn't cover them, nor does Undo.
+function e1rmsHtml() {
+  const exercises = handlers.e1rms();
+  return !exercises.length ? '' : `<section><h2>e1RM, real kg</h2>
+    ${exercises.map((e) => `<label class="scheme-field">${esc(e.name)}${e.fromMaxes ? '<br>From your maxes in Setup' : `<input data-e1rm="${esc(e.id)}" inputmode="decimal" value="${esc(e.kg ?? '')}" placeholder="Not set" autocomplete="off" />`}</label>`).join('')}
+    <p class="scheme-help">Gives each exercise its weights, from % of 1RM or from RPE and the lowest reps. A target you type goes first.</p></section>`;
+}
+
 // ========== CHANGES ==========
 const indexOf = (el, name) => Number(el.closest(`[data-${name}-index]`)?.getAttribute(`data-${name}-index`));
 
@@ -327,6 +338,7 @@ function onClick(e) {
 function onChange(e) {
   const el = e.target;
   if (!scheme) return;
+  if (el.dataset.e1rm) { handlers.onE1rm(el); return; }
   if (el.dataset.field) {
     const group = scheme.weeks[indexOf(el, 'week')].sessions[indexOf(el, 'session')].groups[indexOf(el, 'group')];
     change(() => setGroupField(group, el.dataset.field, el.value));

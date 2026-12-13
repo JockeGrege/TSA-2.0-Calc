@@ -166,6 +166,10 @@ function showEditor() {
       }))
     })),
     onSelect: (id) => { editing = id; showEditor(); },
+    e1rms: () => graph.links.filter((l) => drafts.get(l.schemeId) === editing || l.schemeId === editing).map(({ exerciseId: id }) => ({
+      id, name: graph.exercises.find((e) => e.id === id).name, kg: e1rmOf(id), fromMaxes: usesMaxes(id)
+    })),
+    onE1rm: saveE1rm,
     onNew: () => createScheme(),
     onChange: (changed) => {
       const source = graph.schemes.find((s) => drafts.get(s.id) === changed.id);
@@ -362,9 +366,11 @@ function fillIn(exercise, values) {
 }
 
 // The targets of one exercise: key -> { value, hint }, with the key of its group in the block. hint: what counts while the
-// person hasn't set one, from the note on the workout card or a back-off's share of the top set.
+// person hasn't set one, from the note on the workout card or a back-off's share of the top set, or the e1RM.
 function targetsOf(scheme, link) {
   const result = {};
+  const isLift = usesMaxes(link.exerciseId);
+  const e1rm = isLift ? null : e1rmOf(link.exerciseId);
   for (const { week, sessions } of blockWeeks(scheme)) {
     sessions.forEach((session, si) => {
       let top = null;
@@ -374,15 +380,30 @@ function targetsOf(scheme, link) {
         const place = placeOf(link.exerciseId, key);
         const note = place ? parseNote(lineAt(place).note) : {};
         const fromTop = group.percentOfTop && top ? Math.round(top * group.percentOfTop * 2) / 2 : null;
+        const fromE1rm = app.weightFromE1rm(e1rm, { percent: group.percent, reps: group.reps?.min, rpe: group.rpe });
         const fromNote = note.real ?? note.target;
-        const hint = fromTop ?? (fromNote == null ? '' : `${fromNote}${note.onStack && note.real == null ? ' stack' : ''}`);
-        result[key] = { value: group.targetKg ?? '', hint, place, percent: group.percent != null };
-        if (g.kind === 'top') top = group.targetKg ?? note.real;
+        const hint = fromTop ?? fromE1rm ?? (fromNote == null ? '' : `${fromNote}${note.onStack && note.real == null ? ' stack' : ''}`);
+        result[key] = { value: group.targetKg ?? '', hint, place, fromMaxes: isLift && group.percent != null };
+        if (g.kind === 'top') top = group.targetKg ?? fromE1rm ?? note.real;
       });
     });
   }
   return result;
 }
+const e1rmOf = (exerciseId) => profile.e1rms?.[graph.exercises.find((e) => e.id === exerciseId).name] ?? null;
+// Squat, bench and deadlift, and what's calculated from them, have their 1RM in Setup.
+const usesMaxes = (exerciseId) => Object.entries(graph.workouts.places).some(([place, p]) => p.exerciseId === exerciseId && lineAt(place).lift);
+
+function saveE1rm(input) {
+  const { name } = graph.exercises.find((e) => e.id === input.dataset.e1rm);
+  const kg = parseNumber(input.value, 'targetKg') || null;
+  const { [name]: _, ...others } = profile.e1rms || {};
+  profile.e1rms = kg ? { ...others, [name]: kg } : others;
+  input.value = kg ?? '';
+  app.saveWorkouts(profileId, { e1rms: profile.e1rms });
+  refreshTargets();
+}
+
 const placeOf = (exerciseId, key) => Object.entries(graph.workouts.places).find(([, p]) => p.exerciseId === exerciseId && p.key === key)?.[0];
 function lineAt(place) {
   const [week, dayIdx, exIdx] = place.split('-').map(Number);
@@ -411,9 +432,14 @@ async function storeTarget(id, exerciseId, key, kg) {
   app.saveWorkouts(id, data);
   Object.assign(profile, { customExercises: latest.customExercises, logs: latest.logs }, data);
   rebuild();
-  // The panel isn't drawn again, so the next field keeps its focus and what's typed in it.
-  if (selected !== exerciseId) return;
-  const targets = targetsOf(schemeOf(exerciseId), graph.links.find((l) => l.exerciseId === exerciseId));
+  refreshTargets();
+}
+
+// The panel isn't drawn again, so the next field keeps its focus and what's typed in it.
+function refreshTargets() {
+  const link = graph.links.find((l) => l.exerciseId === selected);
+  if (!link) return;
+  const targets = targetsOf(schemeOf(selected), link);
   root.querySelectorAll('[data-target]').forEach((el) => {
     const { value, hint } = targets[el.dataset.target] ?? {};
     el.placeholder = hint || '–';
@@ -782,6 +808,7 @@ function build() {
       fillIn(exercise, { note: e.target.value.trim() });
     }
     if (e.target.matches('[data-target]')) saveTarget(e.target);
+    if (e.target.matches('[data-e1rm]')) saveE1rm(e.target);
     const { setting } = e.target.dataset;
     const edited = graph?.exercises.find((x) => x.id === e.target.dataset.exercise);
     if (!edited) return;
@@ -982,7 +1009,7 @@ function selectMany(ids) {
 
 // A note still being written counts as written.
 function leaveNote() {
-  if (document.activeElement?.matches('[data-note], [data-target], [data-setting="name"]')) document.activeElement.blur();
+  if (document.activeElement?.matches('[data-note], [data-target], [data-e1rm], [data-setting="name"]')) document.activeElement.blur();
 }
 
 function clearSelection() {
@@ -1147,8 +1174,11 @@ function exerciseDetails(e) {
     <h3><label for="board-note">General note</label></h3>
     <textarea id="board-note" class="board-textarea" data-note="${esc(e.id)}" rows="5" maxlength="4000" placeholder="Setup, cues, anything to remember">${esc(details?.[e.id]?.note ?? e.instructions)}</textarea>
     <p class="board-panel-note">The same in every profile with this exercise. Weights go in the table below.</p>
-    ${scheme ? `<h3>Weeks</h3>${weekTable(scheme, link)}` : ''}
-    ${scheme ? '<p class="board-panel-note">Targets are real weights, for this exercise only. A grey one comes from the note on that workout card, or from the top set. Type a weight to set your own.</p>' : ''}
+    ${scheme ? `<h3><label for="board-e1rm">e1RM, real kg</label></h3>
+      ${usesMaxes(e.id) ? '<p class="board-panel-note">Comes from your maxes in Setup.</p>' : `<input id="board-e1rm" class="board-select" data-e1rm="${esc(e.id)}" inputmode="decimal" value="${esc(e1rmOf(e.id) ?? '')}" placeholder="Not set" autocomplete="off" />
+      <p class="board-panel-note">Gives the weeks below a weight, from their % of 1RM or from their RPE and lowest reps.</p>`}
+      <h3>Weeks</h3>${weekTable(scheme, link)}` : ''}
+    ${scheme ? '<p class="board-panel-note">Targets are real weights, for this exercise only. A grey one comes from the top set, the e1RM or the note on that workout card, in that order. Type a weight to set your own.</p>' : ''}
     <h3>Logging</h3>
     <label class="board-check"><input type="checkbox" data-exercise="${esc(e.id)}" data-setting="sides" ${e.sides === 'each' ? 'checked' : ''} /> Left and right arm separately</label>
     <p class="board-panel-note">The workouts don't have separate fields for this yet.</p>`;
@@ -1182,9 +1212,9 @@ function weekTable(scheme, link = null) {
   const withKg = link || scheme.weeks.some((w) => w.sessions.some((s) => s.groups.some((g) => g.targetKg != null)));
   const targetCell = (g, week, key) => {
     if (!withKg) return '';
-    const { value, hint, place, percent } = targets?.[key] ?? { value: g.targetKg ?? '' };
-    // A percentage of the 1RM decides the weight by itself. Without a place it isn't in the workouts yet.
-    if (!place || (percent && value === '')) return `<td class="board-kg">${value === '' ? '' : `${value} kg`}</td>`;
+    const { value, hint, place, fromMaxes } = targets?.[key] ?? { value: g.targetKg ?? '' };
+    // A percentage of a 1RM in Setup decides the weight by itself. Without a place it isn't in the workouts yet.
+    if (!place || (fromMaxes && value === '')) return `<td class="board-kg">${value === '' ? '' : `${value} kg`}</td>`;
     return `<td class="board-kg"><input data-target="${key}" data-exercise="${esc(link.exerciseId)}" inputmode="decimal" value="${value}" placeholder="${esc(hint || '–')}" aria-label="Week ${week}, target in real kg" autocomplete="off" /></td>`;
   };
   const rows = blockWeeks(scheme).map((w) => {
