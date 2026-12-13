@@ -78,7 +78,7 @@ function remembered() {
 }
 
 // options: { profiles, profileId, program, resume, loadProfile(id), saveLayout(id, positions), saveLinks(id, links),
-//   saveWorkouts(id, data), toast(text), listSchemes(), saveScheme(scheme), deleteScheme(id), loadNotes(), saveNote(exercise, note), loadColors(),
+//   saveWorkouts(id, data), toast(text, ms, action), listSchemes(), saveScheme(scheme), deleteScheme(id), loadNotes(), saveNote(exercise, note), loadColors(),
 //   saveColors(colors), openPage('scheme'), onClose() }. resume: as it was before the page was reloaded.
 export async function open(options) {
   app = options;
@@ -109,7 +109,7 @@ export function close() {
   saveLayoutNow();
   closeMenu();
   stopConnecting();
-  root.querySelector('#board-workouts').close();
+  root.querySelectorAll('dialog').forEach((d) => d.close());
   editing = null;
   page = null;
   root.classList.add('hidden');
@@ -181,9 +181,38 @@ function showEditor() {
       rebuild();
       editing = null;
       showEditor();
+      app.toast(`Deleted ${gone.name}`, 5000, { label: 'Undo', run: () => restoreScheme(gone) });
     },
+    confirmDelete: askToDelete,
     onBack: () => app.onClose()
   });
+}
+
+function askToDelete(scheme) {
+  const dialog = root.querySelector('#board-delete');
+  const users = graph.links.filter((l) => l.schemeId === scheme.id).length;
+  dialog.innerHTML = `
+    <h2>Delete this progression?</h2>
+    <p>${esc(scheme.name)}${users ? `, used by ${users === 1 ? '1 exercise' : `${users} exercises`} in this profile` : ''}</p>
+    <p>Workouts stay as they are. Exercises that use it, in any profile, go back to the progression in their program.</p>
+    <form method="dialog" class="board-actions">
+      <button class="btn btn-secondary" autofocus>Cancel</button>
+      <button class="btn btn-danger" value="delete">Delete</button>
+    </form>`;
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise((resolve) => { dialog.onclose = () => resolve(dialog.returnValue === 'delete'); });
+}
+
+// Exercises still point to a deleted scheme, so with the same id they follow it again, in every profile.
+function restoreScheme(scheme) {
+  if (!ownSchemes || !profile) { app.saveScheme(scheme); return; } // the board is loading, and reads it again
+  storeScheme(scheme);
+  refresh();
+  if (page === 'scheme') {
+    editing = scheme.id;
+    showEditor();
+  }
 }
 
 function storeScheme(scheme) {
@@ -553,7 +582,8 @@ function build() {
       <p id="board-message" class="board-message hidden" role="status"></p>
       <aside id="board-panel" class="board-panel hidden" aria-label="Details"></aside>
     </div>
-    <dialog id="board-workouts" class="board-dialog" aria-label="Update workouts"></dialog>`;
+    <dialog id="board-workouts" class="board-dialog" aria-label="Update workouts"></dialog>
+    <dialog id="board-delete" class="board-dialog" aria-label="Delete this progression?"></dialog>`;
   document.body.appendChild(root);
 
   const on = (selector, type, handler) => root.querySelector(selector).addEventListener(type, handler);

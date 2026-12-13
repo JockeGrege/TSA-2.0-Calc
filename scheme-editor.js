@@ -28,7 +28,7 @@ let undo = [];
 let timer = null;
 
 // options: { readOnly, canDelete }. actions: { groups(), colorOf(scheme), onSelect(id), onNew(), onChange(scheme),
-//   onCopy(scheme), onWorkouts(), waiting() (see waitingWorkouts() in board.js), onDelete(scheme), onBack() }; groups() gives [{ title, schemes: [{ id, name, locked, color, users }] }].
+//   onCopy(scheme), onWorkouts(), waiting() (see waitingWorkouts() in board.js), confirmDelete(scheme) (a promise of yes or no), onDelete(scheme), onBack() }; groups() gives [{ title, schemes: [{ id, name, locked, color, users }] }].
 export function openEditor(original, options, actions) {
   handlers = actions;
   if (scheme?.id === original.id) return; // the app drew itself again: keep what's being typed
@@ -282,12 +282,16 @@ function onClick(e) {
     timer = setTimeout(save, SAVE_DELAY_MS);
     draw();
   } else if (action === 'delete') {
-    if (!confirm(`Delete "${scheme.name}"? Exercises that use it, in any profile, go back to the progression in their program. This cannot be undone.`)) return;
-    clearTimeout(timer);
-    timer = null; // or leaving would save it again
-    const gone = scheme;
-    scheme = null;
-    handlers.onDelete(gone);
+    leaveField();
+    const asked = scheme;
+    handlers.confirmDelete(asked).then((yes) => {
+      if (!yes || scheme?.id !== asked.id) return;
+      clearTimeout(timer);
+      timer = null; // or leaving would save it again
+      const gone = scheme;
+      scheme = null;
+      handlers.onDelete(gone);
+    });
   } else if (action === 'add-week') {
     const week = Number(button.dataset.week) || undefined;
     redraw(() => addWeek(scheme, week));

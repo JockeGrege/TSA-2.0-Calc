@@ -844,11 +844,23 @@ function escapeHtml(text) {
   return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-function showToast(msg, duration = 2000) {
+// action: { label, run }, a button in the message, such as Undo.
+let toastTimer = null;
+function showToast(msg, duration = 2000, action = null) {
   const toast = document.getElementById('toast');
   toast.textContent = msg;
+  if (action) {
+    const button = document.createElement('button');
+    button.textContent = action.label;
+    button.onclick = () => {
+      toast.classList.add('hidden');
+      action.run();
+    };
+    toast.append(button);
+  }
   toast.classList.remove('hidden');
-  setTimeout(() => toast.classList.add('hidden'), duration);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.add('hidden'), duration);
 }
 
 function render() {

@@ -1381,6 +1381,17 @@ input.rpe-red {
   animation: fadeIn 0.2s ease;
 }
 
+.toast button {
+  margin: -8px -10px -8px 10px;
+  padding: 8px 10px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 .toast.hidden {
   display: none;
 }
