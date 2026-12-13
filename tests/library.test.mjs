@@ -86,7 +86,10 @@ test('armwrestling exercises are grouped by their actual progression', () => {
   const holds = schemes.find((s) => s.name === 'Armwrestling-Reps-And-Hold');
   assert.equal(holds.method, 'double');
   assert.deepEqual(holds.rules, { increment: { min: 1, max: 2.5 }, maxRpe: 8.5, earnedBy: 'allSets' });
-  assert.equal(schemes.find((s) => s.name === 'Armwrestling-Top-Set-Back-Off').rules.earnedBy, 'topSet');
+  // What a note leaves out gets the usual rule: no maximum RPE for the wrist curl, nothing at all for cupping.
+  assert.deepEqual(schemes.find((s) => s.name === 'Armwrestling-Top-Set-Back-Off').rules, { increment: { min: 1, max: 2.5 }, maxRpe: 8.5, earnedBy: 'topSet' });
+  const cupping = schemes.find((s) => s.name === 'Armwrestling-Cupping');
+  assert.deepEqual([cupping.method, cupping.rules], ['double', holds.rules]);
 });
 
 test('each exercise keeps its own rep ranges, planned weights and left/right setting', () => {

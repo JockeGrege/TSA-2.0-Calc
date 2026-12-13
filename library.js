@@ -134,6 +134,10 @@ export function originalLibrary(program) {
 // ========== A PROFILE'S OWN EXERCISES ==========
 const isArmwrestling = (name) => /\bAW\b|\bcupping\b/i.test(name);
 
+// What an armwrestling scheme does when the notes don't say.
+const ARMWRESTLING_RULES = { increment: { min: 1, max: 2.5 }, maxRpe: 8.5, earnedBy: 'allSets' };
+const withDefaults = (rules) => Object.fromEntries(Object.entries(ARMWRESTLING_RULES).map(([k, v]) => [k, rules?.[k] ?? v]));
+
 // Suggested names for new armwrestling schemes; anything else is named after its first exercise.
 function suggestSchemeName(name, weeks) {
   if (!isArmwrestling(name)) return name;
@@ -199,7 +203,8 @@ export function analyzeProfile(profile, program) {
     }
 
     const ruleNote = entries.map((e) => e.note).find((n) => n.increment || n.maxRpe);
-    const rules = ruleNote ? { increment: ruleNote.increment, maxRpe: ruleNote.maxRpe, earnedBy: ruleNote.earnedBy } : null;
+    const found = ruleNote ? { increment: ruleNote.increment, maxRpe: ruleNote.maxRpe, earnedBy: ruleNote.earnedBy } : null;
+    const rules = isArmwrestling(name) ? withDefaults(found) : found;
     const schemeName = uniqueName(suggestSchemeName(name, weeks));
     link.schemeId = `scheme-${slug(schemeName)}`;
     schemes.push({
