@@ -1978,6 +1978,7 @@ function updateBoard() {
         window.Firebase.saveProfileData(uid, id, data, { waitForServer: false });
       },
       weightFromE1rm,
+      estimate1RM,
       toast: showToast,
       listSchemes: () => window.Firebase.listSchemes(uid),
       saveScheme: (scheme) => window.Firebase.saveScheme(uid, scheme),

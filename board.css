@@ -118,6 +118,12 @@ body.board-open { overflow: hidden; }
 .board-weeks tbody th { width: 46px; color: var(--text); }
 .board-weeks b, .board-weeks small { margin-right: 8px; color: var(--text-muted); font-size: 0.78rem; font-weight: 600; }
 .board-weeks .board-kg { text-align: right; white-space: nowrap; }
+.board-panel [data-calculate] { width: 100%; margin-top: 8px; }
+.board-calc { display: grid; grid-template-columns: 1.3fr 1fr 1.2fr; gap: 10px; margin-top: 12px; }
+.board-calc.hidden { display: none; }
+.board-calc label { color: var(--text-muted); font-size: 0.82rem; }
+.board-calc .board-select { margin-top: 5px; }
+.board-calc button { grid-column: 1 / -1; }
 .board-weeks input { width: 84px; height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; text-align: right; }
 .board-weeks tr:has(input) :is(th, td:not(.board-kg)) { padding-top: 11px; }
 

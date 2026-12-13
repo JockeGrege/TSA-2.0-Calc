@@ -78,7 +78,7 @@ function remembered() {
 }
 
 // options: { profiles, profileId, program, resume, loadProfile(id), saveLayout(id, positions), saveLinks(id, links),
-//   saveWorkouts(id, data), toast(text, ms, action), listSchemes(), saveScheme(scheme), deleteScheme(id), loadDetails(),
+//   saveWorkouts(id, data), weightFromE1rm(e1rm, set), estimate1RM(weight, reps, rpe), toast(text, ms, action), listSchemes(), saveScheme(scheme), deleteScheme(id), loadDetails(),
 //   saveDetails(exerciseId, details), loadColors(),
 //   saveColors(colors), openPage('scheme'), onClose() }. resume: as it was before the page was reloaded.
 export async function open(options) {
@@ -792,6 +792,15 @@ function build() {
     const go = e.target.closest('[data-go]');
     if (go) { select(go.dataset.go); centreOn([go.dataset.go]); }
     if (e.target.closest('[data-close]')) select(null);
+    const calculate = e.target.closest('[data-calculate]');
+    if (calculate) showCalculator(calculate.getAttribute('aria-expanded') === 'false');
+    const use = e.target.closest('[data-use-e1rm]');
+    if (use) {
+      const input = root.querySelector('#board-e1rm');
+      input.value = use.dataset.useE1rm;
+      saveE1rm(input);
+      showCalculator(false);
+    }
     const scheme = graph?.schemes.find((s) => s.id === selected);
     if (e.target.closest('[data-edit]')) openProgressions(selected);
     if (e.target.closest('[data-copy]')) copyAndEdit(scheme);
@@ -800,6 +809,7 @@ function build() {
     const swatch = e.target.closest('[data-color]');
     if (swatch) setColor(swatch.closest('[data-color-for]').dataset.colorFor, swatch.dataset.color);
   });
+  on('#board-panel', 'input', (e) => { if (e.target.matches('[data-calc]')) updateCalculator(); });
   on('#board-panel', 'change', (e) => {
     if (!graph) return;
     if (e.target.matches('[data-progression]')) connect([selected], e.target.value || null);
@@ -1176,12 +1186,40 @@ function exerciseDetails(e) {
     <p class="board-panel-note">The same in every profile with this exercise. Weights go in the table below.</p>
     ${scheme ? `<h3><label for="board-e1rm">e1RM, real kg</label></h3>
       ${usesMaxes(e.id) ? '<p class="board-panel-note">Comes from your maxes in Setup.</p>' : `<input id="board-e1rm" class="board-select" data-e1rm="${esc(e.id)}" inputmode="decimal" value="${esc(e1rmOf(e.id) ?? '')}" placeholder="Not set" autocomplete="off" />
+      <button class="btn btn-secondary" data-calculate aria-expanded="false" aria-controls="board-calc">Calculate from a set</button>
+      ${calculatorHtml()}
       <p class="board-panel-note">Gives the weeks below a weight, from their % of 1RM or from their RPE and lowest reps.</p>`}
       <h3>Weeks</h3>${weekTable(scheme, link)}` : ''}
     ${scheme ? '<p class="board-panel-note">Targets are real weights, for this exercise only. A grey one comes from the top set, the e1RM or the note on that workout card, in that order. Type a weight to set your own.</p>' : ''}
     <h3>Logging</h3>
     <label class="board-check"><input type="checkbox" data-exercise="${esc(e.id)}" data-setting="sides" ${e.sides === 'each' ? 'checked' : ''} /> Left and right arm separately</label>
     <p class="board-panel-note">The workouts don't have separate fields for this yet.</p>`;
+}
+
+// The e1RM from one heavy set, the same way as in the app's RPE calculator.
+const calculatorHtml = () => {
+  const options = (values) => values.map((v) => `<option>${v}</option>`).join('');
+  return `<div id="board-calc" class="board-calc hidden">
+    <label>Weight, real kg<input data-calc="weight" class="board-select" inputmode="decimal" autocomplete="off" /></label>
+    <label>Reps<select data-calc="reps" class="board-select"><option value=""></option>${options(Array.from({ length: 12 }, (_, i) => i + 1))}</select></label>
+    <label>RPE<select data-calc="rpe" class="board-select"><option value="">Not sure</option>${options([10, 9.5, 9, 8.5, 8, 7.5, 7, 6.5, 6])}</select></label>
+    <button class="btn btn-primary" data-use-e1rm disabled>Fill in weight and reps</button>
+  </div>`;
+};
+
+function updateCalculator() {
+  const value = (name) => root.querySelector(`[data-calc="${name}"]`).value;
+  const kg = app.estimate1RM(parseNumber(value('weight'), 'targetKg'), value('reps'), value('rpe'));
+  const button = root.querySelector('[data-use-e1rm]');
+  button.disabled = !kg;
+  button.dataset.useE1rm = kg ?? '';
+  button.textContent = kg ? `Use ${kg} kg` : 'Fill in weight and reps';
+}
+
+function showCalculator(open) {
+  root.querySelector('#board-calc').classList.toggle('hidden', !open);
+  root.querySelector('[data-calculate]').setAttribute('aria-expanded', open);
+  root.querySelector(open ? '[data-calc="weight"]' : '[data-calculate]').focus();
 }
 
 function schemeDetails(s) {
