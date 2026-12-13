@@ -874,6 +874,7 @@ function render() {
 
   if (!state.user && !state.sharedView) state.view = 'auth';
 
+  updateBoard();
   updateE1RMs();
   appEl.classList.toggle('wide-view', state.view === 'table' || state.view === 'progress');
   btnBack.classList.toggle('hidden', state.view === 'home' || state.view === 'auth');
@@ -895,6 +896,9 @@ function render() {
   } else if (state.view === 'profiles') {
     headerTitle.textContent = 'Profiles';
     renderProfiles();
+  } else if (state.view === 'board') {
+    headerTitle.textContent = 'Board';
+    mainEl.innerHTML = '';
   } else if (state.view === 'plates') {
     headerTitle.textContent = 'Plate Calculator';
     renderPlateCalculator();
@@ -1499,6 +1503,7 @@ function renderProfiles() {
     <button class="btn btn-secondary btn-block mt-2" onclick="openDuplicateProfileModal()">Duplicate Current Profile</button>
     <button class="btn btn-secondary btn-block mt-2" onclick="openManageBlueprintsModal()">Manage Blueprints</button>
     <button class="btn btn-secondary btn-block mt-2" onclick="importProfileHandler()">Import Profile from File</button>
+    ${IS_NATIVE ? '' : '<button class="btn btn-secondary btn-block mt-2 board-entry" onclick="goBoard()">Open Board</button>'}
     ${themeSection}
     <button class="btn btn-secondary btn-block mt-4" onclick="signOutHandler()">Sign Out</button>
   `;
@@ -1883,6 +1888,37 @@ function goProfiles() {
 
 function goPlates() {
   navigateTo('plates');
+}
+
+// The board (exercises and their progression schemes) is website only and loaded when it's first opened.
+let board = null;
+let boardOpen = false;
+
+async function goBoard() {
+  try {
+    board ??= await import('./board.js');
+  } catch (e) {
+    console.warn('Could not load the board', e);
+    showToast('Could not open the board. Check your connection.');
+    return;
+  }
+  navigateTo('board');
+}
+
+// Called by render(): the board is a page of its own on top of the app, open while it's the current view.
+function updateBoard() {
+  const shouldBeOpen = state.view === 'board';
+  if (shouldBeOpen === boardOpen) return;
+  boardOpen = shouldBeOpen;
+  if (!shouldBeOpen) { board.close(); return; }
+  flushPendingSave(); // so it shows the latest edit
+  board.open({
+    profiles: state.profiles,
+    profileId: state.profileId,
+    program: PROGRAM,
+    loadProfile: (id) => window.Firebase.loadProfileData(state.user.uid, id),
+    onClose: goBack
+  });
 }
 
 function goTable(week) {

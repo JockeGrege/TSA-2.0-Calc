@@ -1495,3 +1495,6 @@ input.rpe-red {
     max-width: 1100px;
   }
 }
+
+/* The button that opens the board (board.js), which needs a wide screen. */
+@media (max-width: 899px) { .board-entry { display: none; } }
