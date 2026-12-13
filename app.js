@@ -162,13 +162,11 @@ const state = {
 
 // ========== PERSISTENCE ==========
 const STORAGE_KEY = 'tsa9week_v1';
-let cloudSaveTimer = null;
-// Tracks whether our own outgoing write is still in flight, so a late-arriving
-// snapshot echo of an OLDER write can't clobber a newer local change (e.g. an
-// edit followed shortly by a reset, on a large profile where the round trip
-// for the edit's write is slower than the gap between the two actions).
-let saveEpoch = 0;
-let confirmedEpoch = 0;
+const SAVE_DELAY_MS = 600;
+// The edit waiting to be saved: { uid, profileId, data, timer }, or null. It remembers the profile it was made in,
+// so it can never end up in another one, whichever profile is active by the time it's saved.
+let pendingSave = null;
+let saveEpoch = 0; // numbers the saves, so only the latest one's confirmation changes the sync indicator
 
 function saveState() {
   const toSave = {
@@ -183,22 +181,45 @@ function saveState() {
 
   if (state.user && state.profileId) {
     setSyncStatus('syncing');
-    clearTimeout(cloudSaveTimer);
-    const myEpoch = ++saveEpoch;
-    cloudSaveTimer = setTimeout(() => {
-      window.Firebase.saveProfileData(state.user.uid, state.profileId, toSave)
-        .then(() => {
-          confirmedEpoch = myEpoch;
-          setSyncStatus('synced');
-        })
-        .catch((e) => {
-          confirmedEpoch = myEpoch;
-          console.warn('Cloud sync failed', e);
-          setSyncStatus(navigator.onLine ? 'error' : 'offline');
-        });
-    }, 600);
+    clearTimeout(pendingSave?.timer);
+    pendingSave = {
+      uid: state.user.uid,
+      profileId: state.profileId,
+      data: toSave,
+      timer: setTimeout(flushPendingSave, SAVE_DELAY_MS)
+    };
   }
 }
+
+// Saves the waiting edit now. Firestore has it on the device from here on, and syncs it when it can.
+function flushPendingSave() {
+  if (!pendingSave) return;
+  const { uid, profileId, data, timer } = pendingSave;
+  clearTimeout(timer);
+  pendingSave = null;
+  const epoch = ++saveEpoch;
+  const isLatest = () => epoch === saveEpoch && !pendingSave;
+  window.Firebase.saveProfileData(uid, profileId, data)
+    .then(() => { if (isLatest()) setSyncStatus('synced'); })
+    .catch((e) => {
+      console.warn('Cloud sync failed', e);
+      if (isLatest()) setSyncStatus(navigator.onLine ? 'error' : 'offline');
+    });
+}
+
+// Drops the waiting edit of a profile that is about to be reset or deleted, so it can't undo that.
+function discardPendingSave(profileId) {
+  if (pendingSave?.profileId !== profileId) return;
+  clearTimeout(pendingSave.timer);
+  pendingSave = null;
+  setSyncStatus(navigator.onLine ? 'synced' : 'offline');
+}
+
+// The app may be closed for good once it's in the background, so don't leave an edit waiting.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushPendingSave();
+});
+window.addEventListener('pagehide', flushPendingSave);
 
 const syncIndicator = document.getElementById('sync-indicator');
 
@@ -1899,18 +1920,26 @@ function defaultProfileData() {
   };
 }
 
+// Replaces everything that belongs to a profile. Missing fields get defaults, so nothing carries over from the
+// profile that was open before.
+function applyProfileData(data) {
+  const defaults = defaultProfileData();
+  state.maxes = data.maxes || defaults.maxes;
+  state.rounding = data.rounding || defaults.rounding;
+  state.customExercises = data.customExercises || defaults.customExercises;
+  state.logs = data.logs || defaults.logs;
+  state.plateSettings = data.plateSettings || defaults.plateSettings;
+  state.trackedLifts = data.trackedLifts || defaults.trackedLifts;
+  state.trackSbd = data.trackSbd !== false;
+  state.weekTitles = data.weekTitles || defaults.weekTitles;
+}
+
 function resetAllData() {
   if (confirm('Reset all maxes, logs, custom exercises, and tracked lifts? This cannot be undone.')) {
+    discardPendingSave(state.profileId);
     localStorage.removeItem(STORAGE_KEY);
     const defaults = defaultProfileData();
-    state.maxes = defaults.maxes;
-    state.rounding = defaults.rounding;
-    state.customExercises = defaults.customExercises;
-    state.logs = defaults.logs;
-    state.plateSettings = defaults.plateSettings;
-    state.trackedLifts = defaults.trackedLifts;
-    state.trackSbd = defaults.trackSbd;
-    state.weekTitles = defaults.weekTitles;
+    applyProfileData(defaults);
     if (state.user && state.profileId) {
       window.Firebase.saveProfileData(state.user.uid, state.profileId, defaults)
         .catch((e) => console.warn('Cloud reset failed', e));
@@ -1982,11 +2011,9 @@ async function handleGoogleSignIn() {
 }
 
 async function signOutHandler() {
+  flushPendingSave();
   stopWatchingUserDoc();
-  if (state.profileUnsubscribe) {
-    state.profileUnsubscribe();
-    state.profileUnsubscribe = null;
-  }
+  stopWatchingProfile();
   try {
     await window.Firebase.signOutUser();
   } catch (e) {
@@ -1996,38 +2023,50 @@ async function signOutHandler() {
 }
 
 // ========== PROFILES ==========
-// Returns a promise that resolves once the first snapshot has been received, so callers
-// can await the initial load without a separate one-shot getDoc before this attaches -
-// the listener's own first callback IS that initial read.
+let cancelProfileLoad = null; // set while a profile's first data is on its way
+
+function stopWatchingProfile() {
+  cancelProfileLoad?.();
+  if (state.profileUnsubscribe) {
+    state.profileUnsubscribe();
+    state.profileUnsubscribe = null;
+  }
+}
+
+// Opens a profile and keeps it up to date. The previous profile stays fully active until the new one's data is
+// here, and then the two change places in one go, so one profile's data is never shown or saved under another's id.
+// Resolves to true once that has happened, or to false if another profile was opened (or the user left) first.
 function subscribeToProfile(profileId) {
-  if (state.profileUnsubscribe) state.profileUnsubscribe();
-  let resolveFirstSnapshot;
-  const firstSnapshot = new Promise((resolve) => { resolveFirstSnapshot = resolve; });
-  let gotFirstSnapshot = false;
-  state.profileUnsubscribe = window.Firebase.watchCurrentProfile(state.user.uid, profileId, (data) => {
-    if (!gotFirstSnapshot) {
-      gotFirstSnapshot = true;
-      resolveFirstSnapshot();
-    }
-    // A local write is still queued or in flight (saveEpoch ahead of confirmedEpoch) - this
-    // snapshot can only be a stale echo of an older write, so applying it would clobber a
-    // newer local change (e.g. an edit immediately followed by a reset). Skip it; once our
-    // own pending write confirms, the next snapshot will correctly reflect it.
-    if (confirmedEpoch < saveEpoch) return;
-    if (!data) return;
-    const active = document.activeElement;
-    const isEditingInput = active && mainEl.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'SELECT');
-    if (data.maxes) state.maxes = data.maxes;
-    if (data.rounding) state.rounding = data.rounding;
-    if (data.customExercises) state.customExercises = data.customExercises;
-    if (data.logs) state.logs = data.logs;
-    if (data.plateSettings) state.plateSettings = data.plateSettings;
-    state.trackedLifts = data.trackedLifts || {};
-    state.trackSbd = data.trackSbd !== false;
-    state.weekTitles = data.weekTitles || {};
-    if (!isEditingInput) render();
+  cancelProfileLoad?.();
+  return new Promise((resolve) => {
+    let loaded = false;
+    const unsubscribe = window.Firebase.watchCurrentProfile(state.user.uid, profileId, (data) => {
+      if (!loaded) {
+        loaded = true;
+        cancelProfileLoad = null;
+        flushPendingSave(); // an edit made in the previous profile
+        stopWatchingProfile();
+        state.profileUnsubscribe = unsubscribe;
+        state.profileId = profileId;
+        applyProfileData(data);
+        render();
+        resolve(true);
+        return;
+      }
+      // This data doesn't include an edit that is still waiting to be saved. Once saved it always does, confirmed by
+      // the server or not, so there's no need to hold updates back any longer than that.
+      if (pendingSave) return;
+      applyProfileData(data);
+      const active = document.activeElement;
+      const isEditingInput = active && mainEl.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'SELECT');
+      if (!isEditingInput) render();
+    });
+    cancelProfileLoad = () => {
+      cancelProfileLoad = null;
+      unsubscribe();
+      resolve(false);
+    };
   });
-  return firstSnapshot;
 }
 
 // Confirms which profile is now active, by name (also when the tapped profile was already active).
@@ -2038,6 +2077,7 @@ function showSwitchedToast(profileId) {
 
 async function switchProfile(profileId) {
   if (profileId === state.profileId) {
+    cancelProfileLoad?.(); // changed their mind while another profile was loading
     state.view = 'home';
     render();
     showSwitchedToast(profileId);
@@ -2045,13 +2085,12 @@ async function switchProfile(profileId) {
   }
   try {
     const uid = state.user.uid;
+    if (!(await subscribeToProfile(profileId))) return;
     // Not awaited: Firestore write promises resolve only when the server confirms, so awaiting
     // this made switching slow on a bad connection and hang forever offline. The write is still
     // queued locally and syncs when the connection allows.
     window.Firebase.setCurrentProfileId(uid, profileId)
       .catch((e) => console.warn('Could not save current profile', e));
-    state.profileId = profileId;
-    await subscribeToProfile(profileId);
     state.view = 'home';
     render();
     showSwitchedToast(profileId);
@@ -2459,17 +2498,11 @@ async function resetProfileHandler(profileId) {
   try {
     const uid = state.user.uid;
     const defaults = defaultProfileData();
+    discardPendingSave(profileId);
     await window.Firebase.saveProfileData(uid, profileId, defaults, { waitForServer: false });
 
     if (profileId === state.profileId) {
-      state.maxes = defaults.maxes;
-      state.rounding = defaults.rounding;
-      state.customExercises = defaults.customExercises;
-      state.logs = defaults.logs;
-      state.plateSettings = defaults.plateSettings;
-      state.trackedLifts = defaults.trackedLifts;
-      state.trackSbd = defaults.trackSbd;
-      state.weekTitles = defaults.weekTitles;
+      applyProfileData(defaults);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(defaults));
     }
     showToast('Profile reset to default');
@@ -2574,17 +2607,11 @@ async function resetToBlueprintHandler(profileId, blueprintId, blueprintName) {
       weekTitles: bp.weekTitles || {},
       logs: {}
     };
+    discardPendingSave(profileId);
     await window.Firebase.saveProfileData(uid, profileId, seed, { waitForServer: false });
 
     if (profileId === state.profileId) {
-      state.maxes = seed.maxes;
-      state.rounding = seed.rounding;
-      state.customExercises = seed.customExercises;
-      state.logs = seed.logs;
-      state.plateSettings = seed.plateSettings;
-      state.trackedLifts = seed.trackedLifts;
-      state.trackSbd = seed.trackSbd;
-      state.weekTitles = seed.weekTitles;
+      applyProfileData(seed);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
     }
     showToast(`Reset to blueprint "${blueprintName}"`);
@@ -2675,6 +2702,7 @@ async function deleteProfileHandler(profileId) {
   if (!confirm(`Delete "${p ? p.name : 'this profile'}"? This cannot be undone.`)) return;
   try {
     const uid = state.user.uid;
+    discardPendingSave(profileId); // saving it afterwards would bring the profile back
     await window.Firebase.deleteProfile(uid, profileId);
     state.profiles = await window.Firebase.listProfiles(uid, { preferCache: true });
     if (state.profileId === profileId) {
@@ -3219,9 +3247,10 @@ async function loadUserProfileContext(uid) {
     profileId = existing[0]?.id || null;
   }
 
-  state.profileId = profileId;
   if (profileId) {
     await subscribeToProfile(profileId);
+  } else {
+    state.profileId = null;
   }
   state.profiles = await window.Firebase.listProfiles(uid, { preferCache: true });
   refreshProfileListInBackground(uid);
@@ -3249,7 +3278,7 @@ async function loadSharedProfileContext() {
     if (!data) throw new Error('Shared profile not found');
     applySharedProfileData(data);
     state.readOnly = true;
-    if (state.profileUnsubscribe) state.profileUnsubscribe();
+    stopWatchingProfile();
     state.profileUnsubscribe = window.Firebase.watchCurrentProfile(uid, profileId, applySharedProfileData);
     if (state.view === 'auth') {
       state.view = 'home';
@@ -3266,22 +3295,12 @@ async function loadSharedProfileContext() {
 
 function applySharedProfileData(data) {
   state.sharedView.profileName = data.name || 'Shared Profile';
-  if (data.maxes) state.maxes = data.maxes;
-  if (data.rounding) state.rounding = data.rounding;
-  state.customExercises = data.customExercises || {};
-  state.logs = data.logs || {};
-  if (data.plateSettings) state.plateSettings = data.plateSettings;
-  state.trackedLifts = data.trackedLifts || {};
-  state.trackSbd = data.trackSbd !== false;
-  state.weekTitles = data.weekTitles || {};
+  applyProfileData(data);
   render();
 }
 
 function exitSharedView() {
-  if (state.profileUnsubscribe) {
-    state.profileUnsubscribe();
-    state.profileUnsubscribe = null;
-  }
+  stopWatchingProfile();
   state.sharedView = null;
   state.readOnly = false;
   history.replaceState(null, '', location.pathname);
@@ -3326,10 +3345,7 @@ async function init() {
         await loadUserProfileContext(user.uid);
       } else {
         stopWatchingUserDoc();
-        if (state.profileUnsubscribe) {
-          state.profileUnsubscribe();
-          state.profileUnsubscribe = null;
-        }
+        stopWatchingProfile();
         state.profileId = null;
         state.profiles = [];
         state.view = 'auth';
@@ -3361,7 +3377,7 @@ function showSlowStartupMessage() {
 let updateReady = false;
 
 function applyUpdateIfSafe() {
-  if (!updateReady) return;
+  if (!updateReady || pendingSave) return; // a waiting edit renders again once saved, which retries this
   const modalOpen = !document.getElementById('modal-overlay').classList.contains('hidden');
   const typing = ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName);
   if ((state.view === 'home' || state.view === 'auth') && !modalOpen && !typing) {

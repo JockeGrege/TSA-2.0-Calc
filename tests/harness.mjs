@@ -44,23 +44,31 @@ export function profile(overrides = {}) {
 
 // Starts the app signed in, on the first of `profiles` ({ id: profile data }).
 // online: false makes the server never confirm a write, as Firestore behaves without a connection.
-export async function startApp({ profiles, online = true }) {
+// slow: { id: ms } delays the first data of a profile. fire(type) triggers a window or document event.
+export async function startApp({ profiles, online = true, slow = {} }) {
   const stored = structuredClone(profiles);
   const elements = {};
   const element = (id) => (elements[id] ??= fakeElement());
 
-  let watcher = null;
-  const notify = (id) => {
-    const target = watcher;
-    if (!target || target.id !== id) return;
-    const data = structuredClone(stored[id]);
-    setTimeout(() => { if (watcher === target) target.callback(data); }, 5);
+  const watchers = new Set();
+  const notify = (id, delay = 5) => {
+    for (const target of watchers) {
+      if (target.id !== id || !stored[id]) continue;
+      const data = structuredClone(stored[id]);
+      setTimeout(() => { if (watchers.has(target)) target.callback(data); }, delay);
+    }
   };
   const list = () => Object.entries(stored).map(([id, p]) => ({ id, name: p.name, hidden: !!p.hidden }));
 
+  let authCallback = null;
   const Firebase = {
     onWriteError() {},
-    onAuthChange: (callback) => callback({ uid: 'user', email: 'user@example.com' }),
+    onAuthChange(callback) {
+      authCallback = callback;
+      callback({ uid: 'user', email: 'user@example.com' });
+    },
+    signOutUser: async () => authCallback(null),
+    deleteProfile: async (uid, id) => { delete stored[id]; },
     ensureUserDoc: async () => ({ currentProfileId: Object.keys(stored)[0] }),
     watchUserDoc: () => () => {},
     listProfiles: async () => list(),
@@ -68,23 +76,27 @@ export async function startApp({ profiles, online = true }) {
     loadProfileData: async (uid, id) => structuredClone(stored[id]),
     watchCurrentProfile(uid, id, callback) {
       const mine = { id, callback };
-      watcher = mine;
-      notify(id);
-      return () => { if (watcher === mine) watcher = null; };
+      watchers.add(mine);
+      notify(id, slow[id]);
+      return () => watchers.delete(mine);
     },
     // Like Firestore: applied on the device at once, confirmed by the server later or (offline) never.
     async saveProfileData(uid, id, data, { waitForServer = true } = {}) {
-      Object.assign(stored[id], structuredClone(data));
+      stored[id] = { ...stored[id], ...structuredClone(data) }; // like setDoc: creates the document if it's missing
       notify(id);
       if (waitForServer) await (online ? sleep(50) : new Promise(() => {}));
     }
   };
 
+  const listeners = {};
+  const addEventListener = (type, callback) => { (listeners[type] ??= []).push(callback); };
+  const fire = (type) => (listeners[type] || []).forEach((callback) => callback({}));
+
   const context = {
     document: {
       getElementById: element,
       documentElement: fakeElement(),
-      addEventListener() {},
+      addEventListener,
       querySelector: () => null,
       activeElement: null,
       visibilityState: 'visible'
@@ -95,7 +107,7 @@ export async function startApp({ profiles, online = true }) {
     history: { pushState() {}, replaceState() {}, back() {}, go() {} },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
-    addEventListener() {},
+    addEventListener,
     confirm: () => true,
     alert() {},
     fetch: async () => ({ json: async () => JSON.parse(PROGRAM_JSON) }),
@@ -106,5 +118,5 @@ export async function startApp({ profiles, online = true }) {
   vm.createContext(context);
   vm.runInContext(`${APP_SOURCE}\nwindow.state = state;`, context, { filename: 'app.js' });
   await sleep(30);
-  return { app: context, state: context.state, stored, element };
+  return { app: context, state: context.state, stored, element, fire };
 }
