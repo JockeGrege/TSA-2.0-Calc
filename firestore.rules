@@ -11,14 +11,27 @@ service cloud.firestore {
 
       match /profiles/{profileId} {
         allow read, write: if isOwner(uid);
-        // Link sharing: anyone who has the link (it holds both ids) can open this one profile, signed in or not.
-        // Only "get", never "list", so shared profiles can't be searched for.
-        allow get: if resource.data.get('linkSharing', false) == true;
       }
 
       match /blueprints/{blueprintId} {
         allow read, write: if isOwner(uid);
       }
+    }
+
+    // Link sharing: a read-only copy of a profile, named by the random code in the link. Anyone with the code can open
+    // it, signed in or not, but only while it is the profile's current code: turning sharing off, or on again with a
+    // new code, ends the old link even if its copy were left behind. Only "get", never "list", so copies can't be
+    // searched for.
+    match /shares/{code} {
+      function isCurrent() {
+        return get(/databases/$(database)/documents/users/$(resource.data.ownerUid)/profiles/$(resource.data.profileId)).data.shareCode == code;
+      }
+      allow get: if isCurrent();
+      allow create: if isOwner(request.resource.data.ownerUid);
+      allow update: if isOwner(resource.data.ownerUid)
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.profileId == resource.data.profileId;
+      allow delete: if request.auth != null && (resource == null || isOwner(resource.data.ownerUid));
     }
   }
 }

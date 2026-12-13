@@ -2,7 +2,7 @@
 import { after, before, beforeEach, test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
-import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, setLogLevel, updateDoc, where } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, setLogLevel, updateDoc, where, writeBatch } from 'firebase/firestore';
 
 setLogLevel('silent'); // refused requests are expected here
 
@@ -21,12 +21,17 @@ beforeEach(async () => {
   await env.withSecurityRulesDisabled(async (context) => {
     const db = context.firestore();
     await setDoc(doc(db, 'users/owner'), { email: 'owner@example.com' });
-    await setDoc(doc(db, 'users/owner/profiles/shared'), { name: 'Shared', linkSharing: true });
-    await setDoc(doc(db, 'users/owner/profiles/off'), { name: 'Off', linkSharing: false });
+    await setDoc(doc(db, 'users/owner/profiles/shared'), { name: 'Shared', shareCode: 'current', viewerEmails: [COACH] });
+    await setDoc(doc(db, 'users/owner/profiles/off'), { name: 'Off', shareCode: null });
     await setDoc(doc(db, 'users/owner/profiles/older'), { name: 'Saved before link sharing existed' });
-    await setDoc(doc(db, 'users/owner/profiles/email'), { name: 'Shared by email before 1.5.0', viewerEmails: [COACH] });
-    await setDoc(doc(db, 'users/owner/profiles/odd'), { name: 'Not a real true', linkSharing: 'true' });
     await setDoc(doc(db, 'users/owner/blueprints/plan'), { name: 'Plan' });
+    const copy = (code, profileId) => setDoc(doc(db, `shares/${code}`), { ownerUid: 'owner', profileId, name: 'Copy' });
+    await copy('current', 'shared');
+    // Copies left behind, e.g. by a device that was offline. None of these may open.
+    await copy('replaced', 'shared');
+    await copy('turned-off', 'off');
+    await copy('never-shared', 'older');
+    await copy('deleted-profile', 'gone');
   });
 });
 
@@ -40,42 +45,61 @@ const visitors = {
 test('the owner can read, list, create, change and delete everything of their own', async () => {
   const db = owner();
   await assertSucceeds(getDoc(doc(db, 'users/owner')));
-  for (const id of ['shared', 'off', 'older', 'email', 'missing']) await assertSucceeds(getDoc(doc(db, `users/owner/profiles/${id}`)));
   await assertSucceeds(getDocs(collection(db, 'users/owner/profiles')));
   await assertSucceeds(getDocs(collection(db, 'users/owner/blueprints')));
   await assertSucceeds(setDoc(doc(db, 'users/owner/profiles/new'), { name: 'New' }));
-  await assertSucceeds(updateDoc(doc(db, 'users/owner/profiles/off'), { linkSharing: true }));
+  await assertSucceeds(updateDoc(doc(db, 'shares/current'), { name: 'Renamed' }));
   await assertSucceeds(deleteDoc(doc(db, 'users/owner/profiles/off')));
 });
 
+test('the owner can turn sharing on, replace the link, and turn it off', async () => {
+  const db = owner();
+  const profile = doc(db, 'users/owner/profiles/off');
+  const visitor = visitors['a signed-out visitor']();
+  const change = (oldCode, newCode) => {
+    const batch = writeBatch(db);
+    batch.update(profile, { shareCode: newCode });
+    if (oldCode) batch.delete(doc(db, `shares/${oldCode}`));
+    if (newCode) batch.set(doc(db, `shares/${newCode}`), { ownerUid: 'owner', profileId: 'off', name: 'Off' });
+    return batch.commit();
+  };
+  await assertSucceeds(change(null, 'first'));
+  await assertSucceeds(getDoc(doc(visitor, 'shares/first')));
+  await assertSucceeds(change('first', null));
+  await assertFails(getDoc(doc(visitor, 'shares/first')));
+  await assertSucceeds(change('first', 'second')); // removing a copy that is already gone is fine
+  await assertSucceeds(getDoc(doc(visitor, 'shares/second')));
+  await assertFails(getDoc(doc(visitor, 'shares/first')));
+});
+
 for (const [who, database] of Object.entries(visitors)) {
-  test(`${who} can open a profile while link sharing is on`, async () => {
-    await assertSucceeds(getDoc(doc(database(), 'users/owner/profiles/shared')));
-  });
-
-  test(`${who} can't open a profile that isn't shared by link`, async () => {
-    for (const id of ['off', 'older', 'email', 'odd', 'missing']) await assertFails(getDoc(doc(database(), `users/owner/profiles/${id}`)));
-  });
-
-  test(`${who} loses access when sharing is turned off`, async () => {
-    await assertSucceeds(updateDoc(doc(owner(), 'users/owner/profiles/shared'), { linkSharing: false }));
-    await assertFails(getDoc(doc(database(), 'users/owner/profiles/shared')));
-  });
-
-  test(`${who} can't search for profiles, or see the account or blueprints`, async () => {
+  test(`${who} can open the current link, and no other`, async () => {
     const db = database();
+    await assertSucceeds(getDoc(doc(db, 'shares/current')));
+    for (const code of ['replaced', 'turned-off', 'never-shared', 'deleted-profile', 'unknown']) await assertFails(getDoc(doc(db, `shares/${code}`)));
+  });
+
+  test(`${who} can't search for shared copies`, async () => {
+    const db = database();
+    await assertFails(getDocs(collection(db, 'shares')));
+    await assertFails(getDocs(query(collection(db, 'shares'), where('ownerUid', '==', 'owner'))));
+  });
+
+  test(`${who} can't open the profile itself, the account or blueprints`, async () => {
+    const db = database();
+    for (const id of ['shared', 'off', 'older']) await assertFails(getDoc(doc(db, `users/owner/profiles/${id}`)));
     await assertFails(getDocs(collection(db, 'users/owner/profiles')));
-    await assertFails(getDocs(query(collection(db, 'users/owner/profiles'), where('linkSharing', '==', true))));
     await assertFails(getDoc(doc(db, 'users/owner')));
-    await assertFails(getDocs(collection(db, 'users')));
     await assertFails(getDoc(doc(db, 'users/owner/blueprints/plan')));
   });
 
-  test(`${who} can't change, add or delete anything, shared or not`, async () => {
+  test(`${who} can't change, add or delete anything of the owner's`, async () => {
     const db = database();
-    await assertFails(updateDoc(doc(db, 'users/owner/profiles/shared'), { name: 'Changed' }));
-    await assertFails(updateDoc(doc(db, 'users/owner/profiles/off'), { linkSharing: true }));
-    await assertFails(deleteDoc(doc(db, 'users/owner/profiles/shared')));
+    await assertFails(updateDoc(doc(db, 'shares/current'), { name: 'Changed' }));
+    await assertFails(deleteDoc(doc(db, 'shares/current')));
+    await assertFails(setDoc(doc(db, 'shares/current'), { ownerUid: 'stranger', profileId: 'x' }));
+    await assertFails(setDoc(doc(db, 'shares/new'), { ownerUid: 'owner', profileId: 'shared' }));
+    await assertFails(updateDoc(doc(db, 'users/owner/profiles/off'), { shareCode: 'new' }));
     await assertFails(setDoc(doc(db, 'users/owner/profiles/new'), { name: 'New' }));
   });
 }

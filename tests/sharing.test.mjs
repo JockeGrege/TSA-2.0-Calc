@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { profile, sleep, startApp } from './harness.mjs';
 
-const LINK = '?shareUid=athlete&shareProfile=a';
-const shared = (overrides) => ({ a: profile({ name: 'Meet prep', linkSharing: true, logs: { '1-0-0': { weightUsed: '100' } }, ...overrides }) });
+const LINK = '?share=code';
+const shared = (overrides) => ({ a: profile({ name: 'Meet prep', shareCode: 'code', logs: { '1-0-0': { weightUsed: '100' } }, ...overrides }) });
 
 for (const signedIn of [false, true]) {
   const who = signedIn ? 'someone signed in' : 'someone without an account';
@@ -19,19 +19,24 @@ for (const signedIn of [false, true]) {
     assert.doesNotMatch(element('main').innerHTML, /saveLog|openEditModal|openAddModal/);
   });
 
-  test(`a link to a profile that isn't shared is explained to ${who}`, async () => {
-    const { element } = await startApp({ profiles: shared({ linkSharing: false }), search: LINK, signedIn });
+  test(`an ended link is explained to ${who}`, async () => {
+    const { element } = await startApp({ profiles: shared({ shareCode: 'newer-code' }), search: LINK, signedIn });
     assert.match(element('main').innerHTML, /This profile isn't shared/);
     assert.doesNotMatch(element('main').innerHTML, /auth-password|Meet prep/);
   });
 
   test(`turning sharing off ends the view for ${who}`, async () => {
-    const { app, state, element } = await startApp({ profiles: shared(), search: LINK, signedIn });
-    await app.Firebase.setLinkSharing('athlete', 'a', false);
+    const { state, element, endSharedView } = await startApp({ profiles: shared(), search: LINK, signedIn });
+    endSharedView();
     assert.match(element('main').innerHTML, /This profile isn't shared/);
     assert.equal(Object.keys(state.logs).length, 0);
   });
 }
+
+test('a link from before 1.5.0 is explained too', async () => {
+  const { element } = await startApp({ profiles: shared(), search: '?shareUid=user&shareProfile=a', signedIn: false });
+  assert.match(element('main').innerHTML, /This profile isn't shared/);
+});
 
 test('a visitor never stores the shared profile as their own', async () => {
   const { app, stored, saved } = await startApp({ profiles: shared(), search: LINK, signedIn: false });
@@ -54,12 +59,17 @@ test('the owner can turn link sharing on and off', async () => {
   assert.match(element('modal-body').innerHTML, /copyShareLink\(\)" disabled/);
 
   await app.setLinkSharingHandler(true);
-  assert.equal(stored.a.linkSharing, true);
+  const first = stored.a.shareCode;
+  assert.ok(first);
+  assert.equal(state.editing.shareCode, first);
   assert.deepEqual(stored.a.viewerEmails, []);
   assert.doesNotMatch(element('modal-body').innerHTML, /by email|disabled/);
   assert.match(element('main').innerHTML, />Shared</);
 
   await app.setLinkSharingHandler(false);
-  assert.equal(stored.a.linkSharing, false);
+  assert.equal(stored.a.shareCode, null);
   assert.doesNotMatch(element('main').innerHTML, />Shared</);
+
+  await app.setLinkSharingHandler(true);
+  assert.notEqual(stored.a.shareCode, first);
 });

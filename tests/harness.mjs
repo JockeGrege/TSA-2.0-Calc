@@ -61,9 +61,11 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
       setTimeout(() => { if (watchers.has(target)) target.callback(data); }, delay);
     }
   };
-  const list = () => Object.entries(stored).map(([id, p]) => ({ id, name: p.name, hidden: !!p.hidden, linkSharing: p.linkSharing === true }));
+  const list = () => Object.entries(stored).map(([id, p]) => ({ id, name: p.name, hidden: !!p.hidden, shareCode: p.shareCode || null }));
 
   let authCallback = null;
+  let endSharedView = null;
+  let codes = 0;
   const Firebase = {
     onWriteError() {},
     onAuthChange(callback) {
@@ -76,17 +78,24 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
     watchUserDoc: () => () => {},
     listProfiles: async () => list(),
     setCurrentProfileId: async () => {},
-    // Like firestore.rules: other people's profiles are readable only while link sharing is on.
-    async loadProfileData(uid, id) {
-      if (uid !== 'user' && stored[id]?.linkSharing !== true) throw Object.assign(new Error('refused'), { code: 'permission-denied' });
-      return structuredClone(stored[id]);
-    },
+    loadProfileData: async (uid, id) => structuredClone(stored[id]),
     async setLinkSharing(uid, id, on) {
-      Object.assign(stored[id], { linkSharing: on, viewerEmails: [] });
-      if (!on) for (const w of watchers) if (w.id === id && w.uid !== 'user') { watchers.delete(w); w.onError({ code: 'permission-denied' }); }
+      const shareCode = on ? `code-${++codes}` : null;
+      Object.assign(stored[id], { shareCode, viewerEmails: [] });
+      return shareCode;
     },
-    watchCurrentProfile(uid, id, callback, onError) {
-      const mine = { uid, id, callback, onError };
+    // Like firestore.rules: refused unless it's a profile's current code.
+    async loadSharedProfile(code) {
+      const found = Object.values(stored).find((p) => p.shareCode === code);
+      if (!found) throw Object.assign(new Error('refused'), { code: 'permission-denied' });
+      return structuredClone(found);
+    },
+    watchSharedProfile(code, callback, onEnd) {
+      endSharedView = () => onEnd({ code: 'permission-denied' });
+      return () => {};
+    },
+    watchCurrentProfile(uid, id, callback) {
+      const mine = { id, callback };
       watchers.add(mine);
       notify(id, slow[id]);
       return () => watchers.delete(mine);
@@ -130,5 +139,5 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
   vm.createContext(context);
   vm.runInContext(`${APP_SOURCE}\nwindow.state = state;`, context, { filename: 'app.js' });
   await sleep(30);
-  return { app: context, state: context.state, stored, element, fire, saved };
+  return { app: context, state: context.state, stored, element, fire, saved, endSharedView: () => endSharedView() };
 }

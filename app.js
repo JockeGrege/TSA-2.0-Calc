@@ -154,10 +154,10 @@ const state = {
   userDocUnsubscribe: null, // live account settings (theme)
   syncStatus: 'synced', // 'synced' | 'syncing' | 'offline' | 'error'
 
-  // Read-only coach view: set when opening a ?shareUid=&shareProfile= link.
+  // Read-only coach view: set when opening a ?share=CODE link.
   // While set, we never write - we're viewing someone else's profile, not our own.
   readOnly: false,
-  sharedView: null // { uid, profileId, profileName, problem: null | 'not-shared' | 'connection' } or null
+  sharedView: null // { code, profileName, problem: null | 'not-shared' | 'connection' } or null
 };
 
 // ========== PERSISTENCE ==========
@@ -1429,7 +1429,7 @@ function renderProfileRow(p) {
         <div class="week-info week-info-flex">
           <h3>${escapeHtml(p.name)}</h3>
           ${active ? '<span class="badge badge-accent">Active</span>' : ''}
-          ${p.linkSharing ? '<span class="badge badge-muted">Shared</span>' : ''}
+          ${p.shareCode ? '<span class="badge badge-muted">Shared</span>' : ''}
         </div>
         <button class="btn-icon" style="width:32px;height:32px;flex:none;" onclick="event.stopPropagation();openRenameProfileModal('${p.id}')" title="Rename">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
@@ -2231,7 +2231,7 @@ async function openShareModal(profileId) {
     beginInfoModal({
       mode: 'share-profile',
       profileId,
-      linkSharing: data?.linkSharing === true,
+      shareCode: data?.shareCode || null,
       wasSharedByEmail: !!data?.viewerEmails?.length
     }, `Share "${p.name}"`);
     renderShareModalBody();
@@ -2243,35 +2243,36 @@ async function openShareModal(profileId) {
 }
 
 function renderShareModalBody() {
-  const { linkSharing, wasSharedByEmail } = state.editing;
+  const { shareCode, wasSharedByEmail } = state.editing;
   document.getElementById('modal-body').innerHTML = `
-    ${wasSharedByEmail ? '<p class="note" style="margin-bottom:12px;">This profile was shared with a coach by email. That has been replaced by link sharing: turn it on below, and the link you already sent works again, without signing in.</p>' : ''}
+    ${wasSharedByEmail ? '<p class="note" style="margin-bottom:12px;">This profile was shared with a coach by email. That has been replaced by link sharing: turn it on below and send your coach the new link. They no longer need to sign in.</p>' : ''}
     <label class="unlimited-toggle">
-      <input type="checkbox" id="link-sharing-input" ${linkSharing ? 'checked' : ''} onchange="setLinkSharingHandler(this.checked)" />
+      <input type="checkbox" id="link-sharing-input" ${shareCode ? 'checked' : ''} onchange="setLinkSharingHandler(this.checked)" />
       <span>Anyone with the link can view</span>
     </label>
     <p class="note" style="margin:12px 0;">They see everything in this profile, including maxes, logs and notes, but can't change anything. No account needed. Your other profiles stay private.</p>
-    <button class="btn btn-primary btn-block" onclick="copyShareLink()" ${linkSharing ? '' : 'disabled'}>${IS_NATIVE ? 'Share Link' : 'Copy Link'}</button>
-    <p class="note" style="margin-top:12px;">The link can be forwarded. Turn sharing off to stop access; if you turn it on again later, the same link works again.</p>
+    <button class="btn btn-primary btn-block" onclick="copyShareLink()" ${shareCode ? '' : 'disabled'}>${IS_NATIVE ? 'Share Link' : 'Copy Link'}</button>
+    <p class="note" style="margin-top:12px;">The link can be forwarded. Turning sharing off stops it working for good; turning it on again creates a new link.</p>
   `;
 }
 
 async function setLinkSharingHandler(on) {
   const editing = state.editing;
+  document.getElementById('link-sharing-input').disabled = true; // until it's done; the window is redrawn then
   try {
-    await window.Firebase.setLinkSharing(state.user.uid, editing.profileId, on);
-    editing.linkSharing = on;
+    flushPendingSave(); // so the shared copy starts with the latest edit
+    editing.shareCode = await window.Firebase.setLinkSharing(state.user.uid, editing.profileId, on);
     editing.wasSharedByEmail = false;
     const p = state.profiles.find((x) => x.id === editing.profileId);
-    if (p) p.linkSharing = on;
-    if (navigator.onLine) showToast(on ? 'Link sharing is on' : 'Link sharing is off');
+    if (p) p.shareCode = editing.shareCode;
+    if (navigator.onLine) showToast(on ? 'Sharing is on, with a new link' : 'Sharing is off. The link no longer works.');
     else showToast(`You're offline. Sharing turns ${on ? 'on' : 'off'} when you're back online.`, 4000);
     if (state.view === 'profiles') render();
   } catch (e) {
     console.error('Failed to change link sharing', e);
     showToast('Could not change sharing. Please try again.');
   }
-  renderShareModalBody();
+  if (state.editing === editing) renderShareModalBody();
 }
 
 // The public website, where share links must point. Inside the Android app the page's own address is
@@ -2280,7 +2281,7 @@ const WEB_APP_URL = 'https://jockegrege.github.io/TSA-2.0-Calc/';
 
 async function copyShareLink() {
   const base = IS_NATIVE ? WEB_APP_URL : `${location.origin}${location.pathname}`;
-  const link = `${base}?shareUid=${state.user.uid}&shareProfile=${state.editing.profileId}`;
+  const link = `${base}?share=${state.editing.shareCode}`;
   if (IS_NATIVE) {
     try {
       await nativePlugins().Share.share({ url: link, dialogTitle: 'Share profile link' });
@@ -3291,16 +3292,16 @@ function refreshProfileListInBackground(uid) {
 
 // Opens the profile a share link points to. Works signed in or not.
 async function loadSharedProfileContext() {
-  const { uid, profileId } = state.sharedView;
+  const { code } = state.sharedView;
   stopWatchingProfile();
   state.readOnly = true;
   state.sharedView.problem = null;
   try {
-    const data = await window.Firebase.loadProfileData(uid, profileId);
+    const data = (code ? await window.Firebase.loadSharedProfile(code) : null);
     if (!data) throw Object.assign(new Error('Shared profile not found'), { code: 'permission-denied' });
     state.view = 'home';
     applySharedProfileData(data);
-    state.profileUnsubscribe = window.Firebase.watchCurrentProfile(uid, profileId, applySharedProfileData, showSharedProfileProblem);
+    state.profileUnsubscribe = window.Firebase.watchSharedProfile(code, applySharedProfileData, showSharedProfileProblem);
   } catch (e) {
     console.warn('Could not load shared profile', e);
     showSharedProfileProblem(e);
@@ -3327,7 +3328,7 @@ function renderSharedProfileProblem() {
   mainEl.innerHTML = `
     <div class="empty-state">
       <p>${notShared ? "This profile isn't shared" : "Couldn't load the shared profile"}</p>
-      <p class="note mt-2">${notShared ? 'The link may be wrong, or its owner has turned sharing off. Ask them to check that sharing is on.' : 'Check your connection and try again.'}</p>
+      <p class="note mt-2">${notShared ? 'The link may be wrong, or its owner has turned sharing off. Ask them for a new link.' : 'Check your connection and try again.'}</p>
       ${notShared ? '' : '<button class="btn btn-primary mt-4" onclick="location.reload()">Try Again</button>'}
       <button class="btn btn-secondary mt-4" onclick="exitSharedView()">${state.user ? 'Go to My Profiles' : 'Go to Anvil'}</button>
     </div>
@@ -3353,10 +3354,10 @@ async function init() {
   }
 
   const shareParams = new URLSearchParams(location.search);
-  const shareUid = shareParams.get('shareUid');
-  const shareProfile = shareParams.get('shareProfile');
-  if (shareUid && shareProfile) {
-    state.sharedView = { uid: shareUid, profileId: shareProfile, profileName: '' };
+  if (shareParams.has('share')) {
+    state.sharedView = { code: shareParams.get('share'), profileName: '' };
+  } else if (shareParams.has('shareUid')) {
+    state.sharedView = { code: null, profileName: '' }; // a link from before 1.5.0: explain that it has ended
   }
 
   render();
