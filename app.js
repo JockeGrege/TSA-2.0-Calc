@@ -1853,7 +1853,8 @@ function resetNavigationToRoot() {
 if (IS_NATIVE) {
   const NativeApp = window.Capacitor.registerPlugin('App');
   NativeApp.addListener('backButton', () => {
-    if (isNoteFullScreen()) toggleNoteFullScreen();
+    if (isPictureOpen()) closePicture();
+    else if (isNoteFullScreen()) toggleNoteFullScreen();
     else if (!document.getElementById('modal-overlay').classList.contains('hidden')) closeModal();
     else if (state.view !== 'home' && state.view !== 'auth') goBack();
     else NativeApp.minimizeApp();
@@ -1862,6 +1863,7 @@ if (IS_NATIVE) {
 
 window.addEventListener('popstate', () => {
   if (suppressPopstate) { suppressPopstate = false; return; }
+  if (isPictureOpen()) { removePicture(); return; }
   if (isNoteFullScreen()) { setNoteFullScreen(false); return; }
   if (!document.getElementById('modal-overlay').classList.contains('hidden')) {
     performCloseModal();
@@ -1972,13 +1974,14 @@ function chooseMachine(name, id) {
 function drawMachineField() {
   const { machineId } = state.editing;
   const chosen = machineById(machineId);
-  const row = (id, name, about = '') => `<button type="button" role="option" aria-selected="${(chosen?.id ?? '') === id}" data-machine="${escapeHtml(id)}"><strong>${escapeHtml(name)}</strong>${about ? `<span>${about}</span>` : ''}</button>`;
+  const row = (id, name, about, machine = null) => `<div class="machine-option">${machine ? thumbButton(machine) : ''}
+    <button type="button" role="option" aria-selected="${(chosen?.id ?? '') === id}" data-machine="${escapeHtml(id)}"><strong>${escapeHtml(name)}</strong><span>${about}</span></button></div>`;
   document.getElementById('edit-machine').innerHTML = `
-    <button type="button" class="machine-choice" id="edit-machine-button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="edit-machine-label edit-machine-button">${escapeHtml(chosen ? machineName(chosen) : 'No machine')}</button>
+    <div class="machine-chosen">${chosen?.thumb ? thumbButton(chosen) : ''}<button type="button" class="machine-choice" id="edit-machine-button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="edit-machine-label edit-machine-button">${escapeHtml(chosen ? machineName(chosen) : 'No machine')}</button></div>
     <div class="machine-menu hidden" id="edit-machine-menu" role="listbox">
       ${row('', 'No machine', 'Shows the real weight')}
-      ${[...state.machineList ?? []].sort((a, b) => machineName(a).localeCompare(machineName(b))).map((m) => row(m.id, machineName(m), m.kind === 'direct' ? '1:1' : 'Measured')).join('')}
-      <button type="button" data-new-machine><strong>New machine</strong><span>Leaves this form without saving it</span></button>
+      ${[...state.machineList ?? []].sort((a, b) => machineName(a).localeCompare(machineName(b))).map((m) => row(m.id, machineName(m), m.kind === 'direct' ? '1:1' : 'Measured', m)).join('')}
+      <div class="machine-option"><button type="button" data-new-machine><strong>New machine</strong><span>Leaves this form without saving it</span></button></div>
     </div>
     <p class="note" id="edit-machine-weight"></p>`;
   const menu = document.getElementById('edit-machine-menu');
@@ -1986,15 +1989,24 @@ function drawMachineField() {
   button.onclick = () => button.setAttribute('aria-expanded', !menu.classList.toggle('hidden'));
   menu.onclick = (e) => {
     const option = e.target.closest('button');
-    if (!option) return;
+    if (!option || 'picture' in option.dataset) return;
     if ('newMachine' in option.dataset) { createMachineFor(document.getElementById('edit-name').value); return; }
     state.editing.machineId = option.dataset.machine || null;
     state.editing.machinePicked = true;
     drawMachineField();
     document.getElementById('edit-machine-button').focus();
   };
+  document.getElementById('edit-machine').onclick = (e) => {
+    const picture = e.target.closest('[data-picture]');
+    if (picture) openPicture(machineById(picture.dataset.picture));
+  };
   showMachineWeight();
 }
+
+// A machine's picture, small. Tapping it shows it large.
+const thumbButton = (m) => (m.thumb
+  ? `<button type="button" class="machine-thumb" data-picture="${escapeHtml(m.id)}" aria-label="Show the picture of ${escapeHtml(machineName(m))}"><img src="${escapeHtml(m.thumb)}" alt="" /></button>`
+  : '<i class="machine-thumb"></i>');
 
 // Below the field: what the target comes to on the machine.
 function showMachineWeight() {
@@ -2043,10 +2055,40 @@ async function renderMachines() {
       state.machineList = state.machineList.filter((m) => m.id !== id);
       window.Firebase.deleteMachine(uid, id);
     },
+    savePicture: (id, picture) => window.Firebase.saveMachinePicture(uid, id, picture),
+    openPicture,
+    photoUsed: deleteCameraFiles,
+    isNative: IS_NATIVE,
     toast: showToast,
     open: (id) => { state.machineId = id; navigateTo('machine'); },
     askToDelete: askToDeleteMachine
   });
+}
+
+// The Android app's camera leaves the full-size photo in a folder of the app's own. Only the small copies are needed.
+function deleteCameraFiles() {
+  if (!IS_NATIVE) return;
+  nativePlugins().Filesystem.rmdir({ path: 'Pictures', directory: 'EXTERNAL', recursive: true })
+    .catch(() => { /* the picture didn't come from the camera */ });
+}
+
+// A machine's picture over the whole screen. A tap, Escape or back closes it.
+const isPictureOpen = () => !!document.querySelector('.picture-view');
+function openPicture(machine) {
+  const view = document.createElement('button');
+  view.className = 'picture-view';
+  view.setAttribute('aria-label', 'Close the picture');
+  view.innerHTML = `<img src="${escapeHtml(machine.picture ?? machine.thumb)}" alt="${escapeHtml(machineName(machine))}" />`;
+  view.onclick = closePicture;
+  view.onkeydown = (e) => { if (e.key === 'Escape') closePicture(); };
+  document.body.append(view);
+  view.focus();
+  pushHistoryEntry();
+}
+const removePicture = () => document.querySelector('.picture-view').remove();
+function closePicture() {
+  removePicture();
+  consumeHistoryEntry();
 }
 
 function askToDeleteMachine(name, yes) {

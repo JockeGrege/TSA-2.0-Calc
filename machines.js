@@ -1,14 +1,15 @@
 // What a machine's number means in real weight, and back. Pure functions, like library.js.
-// machine: { id, name, note, kind, settings, readings, coefficients, fixed }
+// machine: { id, name, note, kind, settings, readings, coefficients, fixed, thumb, picture }
 //   kind: 'measured' (a curve through readings) or 'direct' (1:1, the machine's number is the real weight).
 //   settings: the weights that can be set, ascending. May be empty for 'direct'.
 //   readings: [{ setting, real }], measured by the person. Half-filled ones have a null.
 //   coefficients: null to calculate them from the readings, or [a, b, c, d] the person typed, for a·s³ + b·s² + c·s + d.
 //   fixed: [{ setting, real }], real weights the person corrected by hand. These go before the curve.
+//   thumb, picture: the same picture, small and large, as data URLs. Or null.
 
 const DEGREE = 3;
 const MAX_KG = 1000;
-export const newMachine = (id) => ({ id, name: '', note: '', kind: 'measured', settings: [], readings: [], coefficients: null, fixed: [] });
+export const newMachine = (id) => ({ id, name: '', note: '', kind: 'measured', settings: [], readings: [], coefficients: null, fixed: [], thumb: null, picture: null });
 
 const tenth = (kg) => Math.round(kg * 10) / 10;
 const ascending = (a, b) => a - b;

@@ -16,7 +16,8 @@ let machine = null;   // the one being edited. Its readings can have empty rows 
 let timer = null;     // a change waiting to be saved
 
 // Draws a page into main, unless it's there already: app.js draws again on every sync.
-// options: { uid, machines(), save(machine), remove(id), toast(text, ms, action), open(id), askToDelete(name, yes) }
+// options: { uid, machines(), save(machine), remove(id), toast(text, ms, action), open(id), askToDelete(name, yes),
+//   savePicture(id, picture), openPicture(machine), photoUsed(), isNative }
 // machines() gives null until they're loaded. askToDelete leaves the editor after yes().
 export function show(main, view, id, options) {
   const key = `${options.uid} ${view} ${id ?? ''}`;
@@ -48,13 +49,91 @@ function drawList() {
   root.innerHTML = `
     <p class="note">What the number on a machine is in real weight.</p>
     ${sorted.length ? `<div class="week-list">${sorted.map((m) => `
-      <button class="machine-row" data-open="${esc(m.id)}"><strong>${esc(m.name || NO_NAME)}</strong><span>${esc(summary(m))}</span></button>`).join('')}</div>`
+      <button class="machine-row" data-open="${esc(m.id)}">${thumbHtml(m)}<span><strong>${esc(m.name || NO_NAME)}</strong><small>${esc(summary(m))}</small></span></button>`).join('')}</div>`
     : '<div class="empty-state"><p>No machines yet.</p></div>'}
     <button class="btn btn-primary btn-block mt-4" data-open="">New machine</button>`;
   root.onclick = (e) => {
     const row = e.target.closest('[data-open]');
     if (row) app.open(row.dataset.open || crypto.randomUUID());
   };
+}
+
+// ========== PICTURES ==========
+// Only pictures made here are shown, never an address from somewhere else.
+const isPicture = (src) => /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(src ?? '');
+const NO_PICTURE = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m4 17 5-4 3 2 4-4 4 4"/></svg>';
+export const thumbHtml = (m) => `<i class="machine-thumb">${isPicture(m.thumb) ? `<img src="${m.thumb}" alt="" />` : NO_PICTURE}</i>`;
+
+const THUMB = { side: 112, quality: 0.7 };
+const LARGE = [[800, 0.75], [800, 0.6], [800, 0.45], [640, 0.45], [480, 0.4]]; // longest side and quality, tried in turn
+const LARGE_MAX = 60 * 1024;
+
+// A photo of several MB as { thumb, picture }: about 4 kB and at most 60 kB. Throws if it can't be read.
+async function shrink(file) {
+  const photo = new Image();
+  photo.src = URL.createObjectURL(file);
+  try {
+    await photo.decode();
+    const draw = (w, h, crop, quality) => {
+      const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(w), height: Math.round(h) });
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#fff'; // behind a see-through picture
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.imageSmoothingQuality = 'high';
+      context.drawImage(photo, ...crop, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', quality);
+    };
+    const { naturalWidth: w, naturalHeight: h } = photo;
+    const square = Math.min(w, h);
+    const thumb = draw(THUMB.side, THUMB.side, [(w - square) / 2, (h - square) / 2, square, square], THUMB.quality);
+    let picture;
+    for (const [side, quality] of LARGE) {
+      const scale = Math.min(1, side / Math.max(w, h));
+      picture = draw(w * scale, h * scale, [0, 0, w, h], quality);
+      if (picture.length <= LARGE_MAX) break;
+    }
+    return { thumb, picture };
+  } finally {
+    URL.revokeObjectURL(photo.src);
+  }
+}
+
+function drawPicture() {
+  const has = isPicture(machine.thumb);
+  // A computer has no camera app to open.
+  const camera = app.isNative || matchMedia('(pointer: coarse)').matches;
+  root.querySelector('#machine-picture').innerHTML = `
+    ${has ? `<button class="machine-picture-open" data-do="open-picture" aria-label="Show the picture large">${thumbHtml(machine)}</button>` : thumbHtml(machine)}
+    <div>
+      ${camera ? '<label class="btn btn-secondary">Take picture<input type="file" accept="image/*" capture="environment" data-picture /></label>' : ''}
+      <label class="btn btn-secondary">Choose picture<input type="file" accept="image/*" data-picture /></label>
+      ${has ? '<button class="btn btn-secondary" data-do="remove-picture">Remove</button>' : ''}
+    </div>`;
+}
+
+async function usePicture(input) {
+  const [file] = input.files;
+  const to = machine;
+  if (!file) return;
+  let made;
+  try {
+    made = await shrink(file);
+  } catch (e) {
+    console.warn('Could not read the picture', e);
+    app.toast("Couldn't read that picture. Try another one.", 4000);
+    return;
+  } finally {
+    input.value = ''; // so the same one can be chosen again
+    app.photoUsed();
+  }
+  if (machine === to) setPicture(made);
+}
+
+function setPicture({ thumb, picture }) {
+  Object.assign(machine, { thumb, picture });
+  app.savePicture(machine.id, picture);
+  drawPicture();
+  changed();
 }
 
 // ========== THE EDITOR ==========
@@ -64,6 +143,7 @@ function edit(id) {
   root.innerHTML = `
     <div class="form-group"><label for="machine-name">Name</label>
       <input id="machine-name" data-field="name" value="${esc(machine.name)}" placeholder="e.g. STC Cable machine" maxlength="80" autocomplete="off" /></div>
+    <div class="form-group machine-picture" id="machine-picture" role="group" aria-label="Picture"></div>
     <div class="form-group" role="group" aria-label="How its weights work"><div class="machine-kinds">
       <button class="choice-btn" data-kind="measured">Measured</button><button class="choice-btn" data-kind="direct">1:1</button></div>
       <p class="note" id="machine-kind-note"></p></div>
@@ -97,6 +177,7 @@ function edit(id) {
   root.onclick = onClick;
   root.oninput = onInput;
   root.onchange = onChange;
+  drawPicture();
   drawReadings();
   drawFormula();
   update();
@@ -298,6 +379,7 @@ function onInput(e) {
 // A finished field shows what was understood.
 function onChange(e) {
   if (!machine) return; // the page was left with the phone's back button: the field is gone
+  if ('picture' in e.target.dataset) { usePicture(e.target); return; }
   const { field, readingField, coefficient, fixed } = e.target.dataset;
   if (field === 'settings') e.target.value = machine.settings.join(', ');
   if (readingField) e.target.value = kgText(readingOf(e.target)[readingField]);
@@ -309,7 +391,9 @@ function onClick(e) {
   const { kind } = e.target.dataset;
   if (kind && kind !== machine.kind) { machine.kind = kind; changed(); }
   const action = e.target.closest('[data-do]')?.dataset.do;
-  if (action === 'add-reading') {
+  if (action === 'open-picture') app.openPicture(machine);
+  else if (action === 'remove-picture') setPicture({ thumb: null, picture: null });
+  else if (action === 'add-reading') {
     machine.readings.push({ setting: null, real: null });
     drawReadings();
     update();
@@ -340,5 +424,6 @@ function onClick(e) {
 function restore(gone) {
   machines = [...machines, gone];
   app.save(gone);
+  if (gone.picture) app.savePicture(gone.id, gone.picture);
   if (shown.endsWith(' machines ') && root.isConnected) drawList();
 }

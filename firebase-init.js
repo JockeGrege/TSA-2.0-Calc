@@ -350,19 +350,36 @@ function machineDocRef(uid, machineId) {
   return doc(db, "users", uid, "equipment", machineId);
 }
 
+// A machine's large picture is a document of its own beside it, so that typing in the editor doesn't upload it every time.
+// The small one (thumb) is in the machine itself.
+function machinePictureRef(uid, machineId) {
+  return doc(db, "users", uid, "equipment", `${machineId}-picture`);
+}
+
 // Calls back with all of them: the device's copy first, then after every change, also from another device.
 function watchMachines(uid, callback) {
   return onSnapshot(collection(db, "users", uid, "equipment"),
-    (snap) => callback(snap.docs.map((d) => ({ ...d.data(), id: d.id }))),
+    (snap) => {
+      const docs = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+      const pictures = new Map(docs.filter((d) => d.pictureOf).map((d) => [d.pictureOf, d.picture]));
+      callback(docs.filter((d) => !d.pictureOf).map((m) => ({ ...m, picture: pictures.get(m.id) ?? null })));
+    },
     (e) => console.warn("Machines unavailable", e));
 }
 
-async function saveMachine(uid, machine) {
+async function saveMachine(uid, { picture, ...machine }) {
   applyLocally(setDoc(machineDocRef(uid, machine.id), { ...machine, updatedAt: serverTimestamp() }), "the machine");
 }
 
 async function deleteMachine(uid, machineId) {
   applyLocally(deleteDoc(machineDocRef(uid, machineId)), "the machine's deletion");
+  saveMachinePicture(uid, machineId, null);
+}
+
+// picture: a data URL, or null to remove it.
+async function saveMachinePicture(uid, machineId, picture) {
+  const ref = machinePictureRef(uid, machineId);
+  applyLocally(picture ? setDoc(ref, { pictureOf: machineId, picture, updatedAt: serverTimestamp() }) : deleteDoc(ref), "the picture");
 }
 
 // What the person wrote or chose for exercises, the same in every profile: { exerciseId: { name, note, category, sides } }.
@@ -498,6 +515,7 @@ window.Firebase = {
   watchMachines,
   saveMachine,
   deleteMachine,
+  saveMachinePicture,
   loadExerciseDetails,
   saveExerciseDetails,
   loadBoardColors,

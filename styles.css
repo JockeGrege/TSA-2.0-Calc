@@ -1538,8 +1538,21 @@ input.rpe-red {
 .machines h2 { margin: 28px 0 8px; font-size: 1rem; }
 .machines .note { margin: 6px 0 10px; }
 .machines .machine-note { margin-top: 28px; }
-.machine-row { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-card); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.machine-row span { color: var(--text-muted); font-size: 0.85rem; }
+.machine-row { display: flex; align-items: center; gap: 14px; width: 100%; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-card); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.machine-row span { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.machine-row small { color: var(--text-muted); font-size: 0.85rem; }
+.machine-thumb { display: grid; flex: none; place-items: center; width: 48px; height: 48px; padding: 0; overflow: hidden; border: 0; border-radius: var(--radius-sm); background: var(--bg-elevated); color: var(--text-dim); }
+.machine-thumb img { width: 100%; height: 100%; object-fit: cover; }
+button.machine-thumb, .machine-picture-open { cursor: zoom-in; }
+.machine-picture { display: flex; align-items: center; gap: 14px; }
+.machine-picture .machine-thumb { width: 88px; height: 88px; }
+.machine-picture-open { padding: 0; border: 0; border-radius: var(--radius-sm); background: none; }
+.machine-picture > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.machine-picture .btn { position: relative; margin: 0; padding: 10px 14px; color: var(--text); font-size: 0.88rem; font-weight: 600; cursor: pointer; }
+.machine-picture .btn:focus-within { outline: 2px solid var(--accent); }
+.machine-picture input { position: absolute; width: 1px; height: 1px; padding: 0; opacity: 0; }
+.picture-view { position: fixed; inset: 0; z-index: 400; display: grid; place-items: center; padding: 16px; border: 0; background: rgba(0, 0, 0, 0.92); cursor: zoom-out; }
+.picture-view img { width: min(100%, 800px); max-height: calc(100vh - 32px); object-fit: contain; }
 .machine-kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .machine-even summary { color: var(--text-muted); font-size: 0.85rem; cursor: pointer; }
 .machine-even-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
@@ -1569,8 +1582,10 @@ input.rpe-red {
 .machine-choice::after { content: ''; width: 7px; height: 7px; margin: -4px 4px 0 12px; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .machine-menu { margin-top: 6px; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .machine-menu.hidden { display: none; }
-.machine-menu button { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 12px 14px; border: 0; border-bottom: 1px solid var(--border); background: var(--bg-input); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.machine-menu button:last-child { border-bottom: 0; }
+.machine-chosen, .machine-option { display: flex; align-items: center; gap: 10px; }
+.machine-option { padding-left: 14px; border-bottom: 1px solid var(--border); background: var(--bg-input); }
+.machine-option:last-child { border-bottom: 0; }
+.machine-option > button:last-child { display: flex; flex-direction: column; flex: 1; gap: 2px; min-width: 0; padding: 12px 14px 12px 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .machine-menu button[aria-selected="true"] strong { color: var(--accent); }
 .machine-menu span { color: var(--text-muted); font-size: 0.82rem; }
 #edit-machine-weight { margin-top: 6px; }
