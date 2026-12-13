@@ -161,7 +161,8 @@ const state = {
 };
 
 // ========== PERSISTENCE ==========
-const STORAGE_KEY = 'tsa9week_v1';
+// Versions before 1.5.1 left a copy of the open profile here, which the next account on the device could pick up.
+try { localStorage.removeItem('tsa9week_v1'); } catch (e) { /* storage unavailable: nothing to remove */ }
 const SAVE_DELAY_MS = 600;
 // The edit waiting to be saved: { uid, profileId, data, timer }, or null. It remembers the profile it was made in,
 // so it can never end up in another one, whichever profile is active by the time it's saved.
@@ -178,7 +179,6 @@ function saveState() {
     plateSettings: state.plateSettings,
     trackedLifts: state.trackedLifts
   };
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
 
   if (state.user && state.profileId) {
     setSyncStatus('syncing');
@@ -1974,10 +1974,16 @@ function applyProfileData(data) {
   state.weekTitles = data.weekTitles || defaults.weekTitles;
 }
 
+// Session-only display state that belongs to the open profile.
+function clearProfileUi() {
+  state.warmups = {};
+  state.plateBreakdownOpen = {};
+  state.progressHiddenLifts = {};
+}
+
 function resetAllData() {
   if (confirm('Reset all maxes, logs, custom exercises, and tracked lifts? This cannot be undone.')) {
     discardPendingSave(state.profileId);
-    localStorage.removeItem(STORAGE_KEY);
     const defaults = defaultProfileData();
     applyProfileData(defaults);
     if (state.user && state.profileId) {
@@ -2088,6 +2094,7 @@ function subscribeToProfile(profileId) {
         stopWatchingProfile();
         state.profileUnsubscribe = unsubscribe;
         state.profileId = profileId;
+        clearProfileUi();
         applyProfileData(data);
         render();
         resolve(true);
@@ -2351,12 +2358,16 @@ async function createCustomProfileHandler(name, includeSbd, weekTitles) {
   }
 }
 
+// Copies the program, not the lifter's data: the copy starts without maxes, logged sets and tracked lifts (so its
+// exercises aren't tagged with one either).
 async function duplicateProfileHandler(name) {
+  const customExercises = {};
+  Object.entries(state.customExercises).forEach(([key, exercises]) => {
+    customExercises[key] = exercises.map((ex) => ({ ...ex, trackedId: null }));
+  });
   const seed = {
-    maxes: state.maxes,
     rounding: state.rounding,
-    customExercises: state.customExercises,
-    logs: state.logs,
+    customExercises,
     plateSettings: state.plateSettings,
     trackSbd: state.trackSbd,
     weekTitles: state.weekTitles
@@ -2522,7 +2533,6 @@ async function resetProfileHandler(profileId) {
 
     if (profileId === state.profileId) {
       applyProfileData(defaults);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(defaults));
     }
     showToast('Profile reset to default');
     render();
@@ -2631,7 +2641,6 @@ async function resetToBlueprintHandler(profileId, blueprintId, blueprintName) {
 
     if (profileId === state.profileId) {
       applyProfileData(seed);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
     }
     showToast(`Reset to blueprint "${blueprintName}"`);
     render();
@@ -3259,7 +3268,7 @@ async function loadUserProfileContext(uid) {
   });
 
   if (!profileId) {
-    profileId = await window.Firebase.importLegacyLocalStorageIfNeeded(uid);
+    profileId = await window.Firebase.createFirstProfileIfNeeded(uid);
   }
   if (!profileId) {
     const existing = await window.Firebase.listProfiles(uid);

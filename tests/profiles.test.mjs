@@ -115,3 +115,49 @@ test('changes from another device still arrive after an offline edit', async () 
   await sleep(20);
   assert.equal(state.rounding, 5);
 });
+
+test('a duplicated profile has the program, but no maxes, logged sets or tracked lifts, and is not shared', async () => {
+  const trackedLifts = { 'lift-1': { label: 'Front Squat', color: 'var(--chart-teal)' } };
+  const customExercises = { '1-0': [{ name: 'Front Squat', sets: '3', reps: '5', trackedId: 'lift-1' }] };
+  const original = { ...block('A', '100'), trackedLifts, customExercises, weekTitles: { 1: 'Intro' }, rounding: 5, shareCode: 'abc' };
+  const { app, state, stored } = await startApp({ profiles: { a: original } });
+  await app.duplicateProfileHandler('Copy');
+  const copy = Object.values(stored).find((p) => p.name === 'Copy');
+  assert.deepEqual(copy.customExercises, { '1-0': [{ name: 'Front Squat', sets: '3', reps: '5', trackedId: null }] });
+  assert.deepEqual(copy.weekTitles, { 1: 'Intro' });
+  assert.equal(copy.rounding, 5);
+  assert.deepEqual(copy.logs, {});
+  assert.deepEqual(copy.trackedLifts, {});
+  assert.equal(copy.maxes.squat.weight, '');
+  assert.ok(!copy.shareCode);
+  // The original is untouched.
+  assert.equal(state.customExercises['1-0'][0].trackedId, 'lift-1');
+  assert.deepEqual(stored.a, original);
+});
+
+test('training data is not left on the device for the next account', async () => {
+  const { app, saved } = await startApp({ profiles: twoBlocks(), device: { tsa9week_v1: '{"logs":{}}', other: 'kept' } });
+  assert.equal(saved.tsa9week_v1, undefined); // a copy left by an earlier version
+  assert.equal(saved.other, 'kept');
+  app.saveLog(1, 0, 0, 'weightUsed', '111');
+  await sleep(AFTER_SAVE);
+  await app.resetProfileHandler('a');
+  await app.signOutHandler();
+  assert.equal(saved.tsa9week_v1, undefined);
+});
+
+test('warmups, open plate breakdowns and hidden charts stay behind when switching profile', async () => {
+  const { app, state, stored } = await startApp({ profiles: twoBlocks() });
+  const open = () => [state.warmups, state.plateBreakdownOpen, state.progressHiddenLifts].map((x) => Object.keys(x).length);
+  state.warmups['1-0-0'] = { scheme: 'slow', targetWeight: 100, expanded: true };
+  state.plateBreakdownOpen['main-1-0-0'] = true;
+  state.progressHiddenLifts.squat = true;
+
+  await app.Firebase.saveProfileData('user', 'a', { logs: { '1-0-0': { weightUsed: '105' } } }); // from another device
+  assert.equal(state.logs['1-0-0'].weightUsed, '105');
+  assert.deepEqual(open(), [1, 1, 1]);
+
+  await app.switchProfile('b');
+  assert.deepEqual(open(), [0, 0, 0]);
+  assert.equal(stored.b.logs['1-0-0'].weightUsed, '200');
+});

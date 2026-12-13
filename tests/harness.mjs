@@ -47,8 +47,9 @@ export function profile(overrides = {}) {
 // online: false makes the server never confirm a write, as Firestore behaves without a connection.
 // search: the page's query string, e.g. a share link's.
 // signedIn: false opens the app without an account, as a share link's visitor may.
+// device: what the browser's localStorage holds from earlier visits.
 // slow: { id: ms } delays the first data of a profile. fire(type) triggers a window or document event.
-export async function startApp({ profiles, online = true, slow = {}, search = '', signedIn = true }) {
+export async function startApp({ profiles, online = true, slow = {}, search = '', signedIn = true, device = {} }) {
   const stored = structuredClone(profiles);
   const elements = {};
   const element = (id) => (elements[id] ??= fakeElement());
@@ -73,6 +74,11 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
       callback(signedIn ? { uid: 'user', email: 'user@example.com' } : null);
     },
     signOutUser: async () => authCallback(null),
+    async createProfile(uid, name, data) {
+      const id = `new-${Object.keys(stored).length + 1}`;
+      stored[id] = { ...profile(), ...structuredClone(data), name };
+      return id;
+    },
     deleteProfile: async (uid, id) => { delete stored[id]; },
     ensureUserDoc: async () => ({ currentProfileId: Object.keys(stored)[0] }),
     watchUserDoc: () => () => {},
@@ -108,7 +114,7 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
     }
   };
 
-  const saved = {};
+  const saved = { ...device };
   const listeners = {};
   const addEventListener = (type, callback) => { (listeners[type] ??= []).push(callback); };
   const fire = (type) => (listeners[type] || []).forEach((callback) => callback({}));
