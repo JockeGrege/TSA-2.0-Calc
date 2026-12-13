@@ -200,6 +200,9 @@ function save() {
   if (button) button.disabled = false;
 }
 
+// Saves the last change at once, before another page reads it.
+export const leave = () => save();
+
 function changed() {
   clearTimeout(timer);
   timer = setTimeout(save, SAVE_DELAY_MS);

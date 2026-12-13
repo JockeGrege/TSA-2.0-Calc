@@ -94,3 +94,18 @@ test('plates on top: logged apart, counted in the real weight', async () => {
   app.saveLog(1, 0, 0, 'weightUsed', '');
   assert.equal(state.logs['1-0-0'].plates, undefined);
 });
+
+test("a coach's view: the same weights, nothing to press, and no code from the copy", async () => {
+  const lines = [line('Curl', { targetKg: 28.5 }), line('Bad', { targetKg: 20 })];
+  const bad = { id: 'bad', name: '<img src=x>', kind: 'direct', settings: ['<img src=x>', 20], plates: ['<b>'], readings: 'x', coefficients: [1], fixed: [null] };
+  const { app } = await startApp({ search: '?share=abc', signedIn: false, profiles: { a: profile({
+    name: 'A', shareCode: 'abc', customExercises: { '1-0': lines }, machines: { Curl: 'stc', Bad: 'bad' }, machineList: [{ ...STC, plates: [1.25] }, bad]
+  }) } });
+  await sleep(60);
+  assert.match(app.targetHtml(lines, 0), /STC &lt;b&gt;.*<strong>40<\/strong> kg \(28.6 kg real\)/s);
+  assert.match(app.targetHtml(lines, 1), /&lt;img src=x&gt;.*<strong>20<\/strong> kg/s);
+  assert.equal(text(app, { weightUsed: '41', machine: 'stc', realKg: 29.3 }), '41 kg on STC &lt;b&gt; = 29.3 kg real');
+  assert.equal(app.loggedMachineHtml(1, 0, 0, { weightUsed: '40' }), '');
+  assert.ok(!app.loggedMachineHtml(1, 0, 0, { weightUsed: '40', machine: 'stc', realKg: 28.6 }).includes('<button'));
+  assert.ok(!app.loggedMachineHtml(1, 0, 0, { weightUsed: '<img>', plates: ['<img>'], machine: 'x', realKg: '<img>' }).includes('<img'));
+});

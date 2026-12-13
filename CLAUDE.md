@@ -2,7 +2,7 @@
 
 Mobile-first tracker for the TSA Intermediate 2.0 program. See `README.md` for features and setup.
 
-**Status:** last release 1.6.0 (2026-12-13, tag `v1.6.0`): progression library and board on the web; progressions, targets and e1RM in the exercise form, also in the app. Next: phase 5, release 1.7.0 (machines and the weight calculator), agreed, branch `phase5/machines`, plan in `docs/phase5-plan.md`; steps 1-4 (calculation and editor, choosing a machine, pictures, logging) built. The full feature is split over phases 4-8; spec in `docs/phase4-spec.md`, split and notes for later phases in `docs/phase4-plan.md`.
+**Status:** last release 1.6.0 (2026-12-13, tag `v1.6.0`): progression library and board on the web; progressions, targets and e1RM in the exercise form, also in the app. Next: phase 5, release 1.7.0 (machines and the weight calculator), agreed, branch `phase5/machines`, plan in `docs/phase5-plan.md`; all five steps built, not released. The full feature is split over phases 4-8; spec in `docs/phase4-spec.md`, split and notes for later phases in `docs/phase4-plan.md`.
 
 **Way of working:** the phased-delivery skill; plans in `docs/phaseN-plan.md`, releases in `docs/release.md`. One phase = one branch (`phaseN/<name>`) = one version.
 

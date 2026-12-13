@@ -226,3 +226,8 @@ body.board-open { overflow: hidden; }
 .scheme-toggle input { width: 18px; height: 18px; accent-color: var(--accent); }
 @media (max-width: 1400px) { .board-bar { flex-wrap: wrap; } .scheme-columns { grid-template-columns: minmax(0, 1fr); } .scheme-side { position: static; } }
 @media (prefers-reduced-motion: reduce) { .board * { transition: none; } }
+
+.board-machine { display: flex; align-items: center; gap: 10px; }
+.board-machine .board-select { flex: 1; min-width: 0; }
+.board-kg small { display: block; margin-top: 2px; color: var(--text-muted); font-size: 0.75rem; white-space: nowrap; }
+.board-kg small:empty { display: none; }

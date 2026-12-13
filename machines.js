@@ -14,6 +14,24 @@ export const PLATES = [0.25, 0.5, 1, 1.25, 1.5, 2, 2.5, 5];
 const WORTH_A_PLATE = 0.25; // a plate has to bring the weight at least this much closer to the target
 export const newMachine = (id) => ({ id, name: '', note: '', kind: 'measured', settings: [], plates: [], readings: [], coefficients: null, fixed: [], thumb: null, picture: null });
 
+// A machine from a shared profile, so written by someone else: only numbers where numbers belong. No pictures.
+export function cleanMachine(data) {
+  const number = (value) => (Number.isFinite(value) ? value : null);
+  const numbers = (list) => (Array.isArray(list) ? list.map(number).filter((n) => n !== null) : []);
+  const pairs = (list) => (Array.isArray(list) ? list.map((r) => ({ setting: number(r?.setting), real: number(r?.real) })) : []);
+  const coefficients = numbers(data?.coefficients);
+  return {
+    ...newMachine(String(data?.id ?? '')),
+    name: String(data?.name ?? ''),
+    kind: data?.kind === 'direct' ? 'direct' : 'measured',
+    settings: numbers(data?.settings).sort(ascending),
+    plates: numbers(data?.plates),
+    readings: pairs(data?.readings),
+    coefficients: coefficients.length === DEGREE + 1 ? coefficients : null,
+    fixed: pairs(data?.fixed).filter((r) => r.setting !== null && r.real !== null)
+  };
+}
+
 const tenth = (kg) => Math.round(kg * 10) / 10;
 const ascending = (a, b) => a - b;
 

@@ -1930,15 +1930,19 @@ function goPlates() {
 // ========== MACHINES ==========
 let machineMath = null; // machines.js, once loaded. Cards show real weights until then
 
-// In the background: starting the app doesn't wait for it.
-async function watchMachines(uid) {
-  stopWatchingMachines();
+async function loadMachineMath() {
   try {
     machineMath ??= await import('./machines.js');
   } catch (e) {
     console.warn('Could not load the machines', e);
-    return;
   }
+  return machineMath;
+}
+
+// In the background: starting the app doesn't wait for it.
+async function watchMachines(uid) {
+  stopWatchingMachines();
+  if (!await loadMachineMath()) return;
   if (state.user?.uid !== uid || state.machinesUnsubscribe) return;
   state.machinesUnsubscribe = window.Firebase.watchMachines(uid, (list) => {
     state.machineList = list.map((m) => ({ ...machineMath.newMachine(m.id), ...m }));
@@ -2022,17 +2026,19 @@ function showMachineWeight() {
     : machineWeightHtml(machine, kg) ?? 'This machine needs its settings and readings first.';
 }
 
-let machineFor = null; // a new machine being made for an exercise: { id, name }. Chosen for it once there's something to save
+let machineFor = null; // a new machine being made for an exercise: { id, choose(id) }. Chosen for it once there's something to save
 
 function createMachineFor(name) {
   performCloseModal();
   state.machineId = crypto.randomUUID();
-  machineFor = name.trim() ? { id: state.machineId, name } : null;
+  machineFor = name.trim() ? { id: state.machineId, choose: (id) => chooseMachine(name, id) } : null;
   // The form's step back in the browser's history is now the editor's.
   state.viewHistory.push(state.view);
   state.view = 'machine';
   render();
 }
+
+let machineEditor = null;
 
 // What a machine's number is in real weight: machine-editor.js, loaded when it's first opened.
 async function renderMachines() {
@@ -2040,7 +2046,7 @@ async function renderMachines() {
   const { view, machineId } = state;
   let editor;
   try {
-    editor = await import('./machine-editor.js');
+    editor = machineEditor = await import('./machine-editor.js');
   } catch (e) {
     console.warn('Could not load the machines page', e);
     mainEl.innerHTML = '<div class="empty-state"><p>Could not open this page. Check your connection and try again.</p></div>';
@@ -2053,7 +2059,7 @@ async function renderMachines() {
     save: (machine) => {
       state.machineList = [...state.machineList.filter((m) => m.id !== machine.id), machine];
       window.Firebase.saveMachine(uid, machine);
-      if (machineFor?.id === machine.id) { chooseMachine(machineFor.name, machine.id); machineFor = null; }
+      if (machineFor?.id === machine.id) { machineFor.choose(machine.id); machineFor = null; }
     },
     remove: (id) => {
       state.machineList = state.machineList.filter((m) => m.id !== id);
@@ -2084,7 +2090,11 @@ function openPicture(machine) {
   view.setAttribute('aria-label', 'Close the picture');
   view.innerHTML = `<img src="${escapeHtml(machine.picture ?? machine.thumb)}" alt="${escapeHtml(machineName(machine))}" />`;
   view.onclick = closePicture;
-  view.onkeydown = (e) => { if (e.key === 'Escape') closePicture(); };
+  view.onkeydown = (e) => {
+    if (e.key !== 'Escape') return;
+    e.stopPropagation(); // only this, not also what's under it
+    closePicture();
+  };
   document.body.append(view);
   view.focus();
   pushHistoryEntry();
@@ -2126,6 +2136,7 @@ async function goBoard(exerciseId = null) {
     return;
   }
   boardExercise = exerciseId;
+  resumeBoard = false;
   navigateTo('board');
 }
 
@@ -2167,6 +2178,7 @@ function updateBoard() {
     resumeBoard = false;
     const { uid } = state.user;
     flushPendingSave(); // so it shows the latest edit
+    machineEditor?.leave();
     board.open({
       profiles: state.profiles,
       profileId: state.profileId,
@@ -2183,6 +2195,15 @@ function updateBoard() {
       },
       weightFromE1rm,
       estimate1RM,
+      machines: () => state.machineList ?? [],
+      settingFor: (machine, real) => machineMath?.settingFor(machine, real),
+      openPicture,
+      openMachines: () => navigateTo('machines'),
+      newMachine: (choose) => {
+        state.machineId = crypto.randomUUID();
+        machineFor = { id: state.machineId, choose };
+        navigateTo('machine');
+      },
       toast: showToast,
       listSchemes: () => window.Firebase.listSchemes(uid),
       saveScheme: (scheme) => window.Firebase.saveScheme(uid, scheme),
@@ -2196,6 +2217,7 @@ function updateBoard() {
     });
   } else if (!shouldBeOpen && boardOpen) {
     board.close();
+    resumeBoard = state.view === 'machines' || state.view === 'machine'; // back from there it's as it was
   }
   if (shouldBeOpen) board.showPage(state.view);
   boardOpen = shouldBeOpen;
@@ -3142,7 +3164,7 @@ function loggedWeightHtml(log) {
 
 // Below the log's fields: "40 kg on STC Cable machine = 28.6 kg real".
 function loggedMachineHtml(week, dayIdx, exIdx, log) {
-  if (!log.weightUsed) return '';
+  if (!log.weightUsed || (state.readOnly && !log.machine)) return '';
   const weight = escapeHtml(log.weightUsed);
   if (!log.machine) {
     // Logged before the exercise had a machine. Only the person knows what the number was.
@@ -3158,7 +3180,7 @@ function loggedMachineHtml(week, dayIdx, exIdx, log) {
   const line = `${withPlates(log)} kg on ${name} = <strong>${about}${escapeHtml(real)} kg real</strong>`;
   const settings = machine?.settings ?? [];
   const typed = Number(log.weightUsed);
-  if (!settings.length || settings.includes(typed)) return line + plateChipsHtml(week, dayIdx, exIdx, log, machine);
+  if (state.readOnly || !settings.length || settings.includes(typed)) return line + plateChipsHtml(week, dayIdx, exIdx, log, machine);
   // Not a weight it has: the nearest one below and above, to tap.
   const near = [settings.filter((s) => s < typed).at(-1), settings.find((s) => s > typed)].filter((s) => s != null).map((s) => [s]);
   // "41.25" is also 40 with a plate of 1.25.
@@ -4025,7 +4047,7 @@ async function loadSharedProfileContext() {
   state.readOnly = true;
   state.sharedView.problem = null;
   try {
-    const data = (code ? await window.Firebase.loadSharedProfile(code) : null);
+    const [data] = await Promise.all([code ? window.Firebase.loadSharedProfile(code) : null, loadMachineMath()]);
     if (!data) throw Object.assign(new Error('Shared profile not found'), { code: 'permission-denied' });
     state.view = 'home';
     applySharedProfileData(data);
@@ -4039,6 +4061,7 @@ async function loadSharedProfileContext() {
 function applySharedProfileData(data) {
   state.sharedView.profileName = data.name || 'Shared Profile';
   applyProfileData(data);
+  state.machineList = machineMath && Array.isArray(data.machineList) ? data.machineList.map(machineMath.cleanMachine) : null;
   render();
 }
 
@@ -4047,6 +4070,7 @@ function showSharedProfileProblem(e) {
   stopWatchingProfile();
   state.sharedView.problem = e?.code === 'permission-denied' ? 'not-shared' : 'connection';
   applyProfileData({}); // don't keep the profile around once access has ended
+  state.machineList = null;
   performCloseModal();
   render();
 }
