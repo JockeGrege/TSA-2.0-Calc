@@ -21,6 +21,7 @@ function fakeElement() {
     },
     addEventListener() {},
     contains: () => false,
+    focus() {},
     dataset: {},
     style: {},
     innerHTML: '',
@@ -44,8 +45,9 @@ export function profile(overrides = {}) {
 
 // Starts the app signed in, on the first of `profiles` ({ id: profile data }).
 // online: false makes the server never confirm a write, as Firestore behaves without a connection.
+// search: the page's query string, e.g. a share link's.
 // slow: { id: ms } delays the first data of a profile. fire(type) triggers a window or document event.
-export async function startApp({ profiles, online = true, slow = {} }) {
+export async function startApp({ profiles, online = true, slow = {}, search = '' }) {
   const stored = structuredClone(profiles);
   const elements = {};
   const element = (id) => (elements[id] ??= fakeElement());
@@ -103,7 +105,7 @@ export async function startApp({ profiles, online = true, slow = {} }) {
     },
     console, setTimeout, clearTimeout, URL, URLSearchParams,
     navigator: { onLine: online },
-    location: { search: '', href: 'http://localhost/', origin: 'http://localhost', pathname: '/' },
+    location: { search, href: 'http://localhost/', origin: 'http://localhost', pathname: '/' },
     history: { pushState() {}, replaceState() {}, back() {}, go() {} },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
