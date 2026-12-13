@@ -193,11 +193,35 @@ function drawOverview() {
 }
 
 const part = (value) => (value == null ? '' : Math.round(value * 1000) / 10);
-// What a back-off's share of the top set comes to, shown where nothing is filled in.
-const fromTop = (g, groups) => {
-  const top = groups.find((x) => x.kind === 'top');
-  return g.kind === 'backoff' && g.percentOfTop && top?.targetKg ? Math.round(top.targetKg * g.percentOfTop * 2) / 2 : null;
+// The e1RMs of the exercises that follow this progression. Not squat, bench and deadlift: theirs are in Setup.
+const knownE1rms = () => handlers.e1rms().filter((e) => e.kg && !e.fromMaxes).map((e) => e.kg);
+// Exercises with different e1RMs give different numbers: then it's the lowest and the highest.
+const range = (values) => {
+  const known = values.filter((v) => v != null);
+  const [min, max] = [Math.min(...known), Math.max(...known)];
+  return !known.length ? '–' : min === max ? `${min}` : `${min}–${max}`;
 };
+// What a set's weight comes to, in grey where no target is filled in: a back-off's share of the top set, or else from the e1RM.
+function weightHint(g, groups) {
+  const top = groups.find((x) => x.kind === 'top');
+  const fromE1rm = (set, e1rm) => handlers.weightFromE1rm(e1rm, { percent: set.percent, reps: set.reps?.min, rpe: set.rpe });
+  const e1rms = knownE1rms();
+  return range((e1rms.length ? e1rms : [null]).map((e1rm) => {
+    const topKg = g.kind === 'backoff' && g.percentOfTop && top ? top.targetKg ?? fromE1rm(top, e1rm) : null;
+    return topKg ? Math.round(topKg * g.percentOfTop * 2) / 2 : fromE1rm(g, e1rm);
+  }));
+}
+// And the other way: which part of the e1RM a target is.
+const percentHint = (g) => range(g.targetKg ? knownE1rms().map((e1rm) => part(g.targetKg / e1rm)) : []);
+
+function drawHints() {
+  page.querySelectorAll('tr[data-group-index]').forEach((row) => {
+    const { groups } = scheme.weeks[indexOf(row, 'week')].sessions[indexOf(row, 'session')];
+    const group = groups[indexOf(row, 'group')];
+    row.querySelector('[data-field="targetKg"]').placeholder = weightHint(group, groups);
+    row.querySelector('[data-field="percent"]').placeholder = percentHint(group);
+  });
+}
 const num = (value) => (value == null ? '' : value);
 const repsValue = (g) => (g.totalReps ?? (g.reps ? (g.reps.min === g.reps.max ? g.reps.min : `${g.reps.min}-${g.reps.max}`) : g.repsText ?? ''));
 
@@ -241,9 +265,9 @@ function groupHtml(g, where, gi, groups) {
       ${field('reps', repsValue(g), 'reps', 'text')}
       ${field('hold', num(g.hold), 'hold in seconds', 'numeric', '–')}
       ${field('rpe', g.rpe == null ? '' : `${g.rpe}${g.rpeOpen ? '+' : ''}`, 'RPE', 'decimal', '–')}
-      ${field('percent', g.percent == null ? '' : Math.round(g.percent * 1000) / 10, 'percent of 1RM', 'decimal', '–')}
+      ${field('percent', g.percent == null ? '' : Math.round(g.percent * 1000) / 10, 'percent of 1RM', 'decimal', percentHint(g))}
       ${g.kind === 'backoff' ? field('percentOfTop', part(g.percentOfTop), 'percent of the top set', 'decimal', '–') : '<td></td>'}
-      ${field('targetKg', num(g.targetKg), 'target in real kg', 'decimal', fromTop(g, groups) ?? '–')}
+      ${field('targetKg', num(g.targetKg), 'target in real kg', 'decimal', weightHint(g, groups))}
       <td><button class="btn-icon" data-do="remove-group" aria-label="Remove these sets" title="Remove">&times;</button></td>
     </tr>`;
 }
@@ -338,7 +362,7 @@ function onClick(e) {
 function onChange(e) {
   const el = e.target;
   if (!scheme) return;
-  if (el.dataset.e1rm) { handlers.onE1rm(el); return; }
+  if (el.dataset.e1rm) { handlers.onE1rm(el); drawHints(); return; }
   if (el.dataset.field) {
     const group = scheme.weeks[indexOf(el, 'week')].sessions[indexOf(el, 'session')].groups[indexOf(el, 'group')];
     change(() => setGroupField(group, el.dataset.field, el.value));
@@ -347,8 +371,7 @@ function onChange(e) {
     row.className = `scheme-group-${group.kind}`;
     const shown = { sets: num(group.sets), reps: repsValue(group), hold: num(group.hold), rpe: group.rpe == null ? '' : `${group.rpe}${group.rpeOpen ? '+' : ''}`, percent: group.percent == null ? '' : Math.round(group.percent * 1000) / 10, percentOfTop: part(group.percentOfTop), targetKg: num(group.targetKg) };
     row.querySelectorAll('input').forEach((input) => { input.value = shown[input.dataset.field]; });
-    const { groups } = scheme.weeks[indexOf(el, 'week')].sessions[indexOf(el, 'session')];
-    row.parentElement.querySelectorAll('[data-field="targetKg"]').forEach((input, i) => { input.placeholder = fromTop(groups[i], groups) ?? '–'; });
+    drawHints();
     drawOverview();
   } else if (el.hasAttribute('data-session-note')) {
     change(() => { scheme.weeks[indexOf(el, 'week')].sessions[indexOf(el, 'session')].note = el.value.trim(); });
@@ -379,8 +402,11 @@ function setGroupField(group, field, value) {
   } else if (field === 'percent' || field === 'percentOfTop') {
     const percent = parseNumber(value, field);
     group[field] = percent == null ? null : percent / 100;
+    // With an e1RM the percentage and the target say the same thing, so the one typed last counts and the other is worked out.
+    if (field === 'percent' && percent != null && knownE1rms().length) Object.assign(group, { targetKg: null, percentOfTop: null });
   } else {
     group[field] = parseNumber(value, field);
+    if (field === 'targetKg' && group.targetKg && knownE1rms().length) group.percent = null;
     if (field === 'rpe') group.rpeOpen = group.rpe != null && /\+\s*$/.test(value);
   }
 }

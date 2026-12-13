@@ -170,6 +170,7 @@ function showEditor() {
       id, name: graph.exercises.find((e) => e.id === id).name, kg: e1rmOf(id), fromMaxes: usesMaxes(id)
     })),
     onE1rm: saveE1rm,
+    weightFromE1rm: app.weightFromE1rm,
     onNew: () => createScheme(),
     onChange: (changed) => {
       const source = graph.schemes.find((s) => drafts.get(s.id) === changed.id);
