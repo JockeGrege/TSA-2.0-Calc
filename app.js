@@ -4,7 +4,7 @@
  */
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 // True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
 const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const HEADER_BRAND = '<span class="header-brand" role="img" aria-label="Anvil"></span>';
@@ -162,13 +162,11 @@ const state = {
 
 // ========== PERSISTENCE ==========
 const STORAGE_KEY = 'tsa9week_v1';
-let cloudSaveTimer = null;
-// Tracks whether our own outgoing write is still in flight, so a late-arriving
-// snapshot echo of an OLDER write can't clobber a newer local change (e.g. an
-// edit followed shortly by a reset, on a large profile where the round trip
-// for the edit's write is slower than the gap between the two actions).
-let saveEpoch = 0;
-let confirmedEpoch = 0;
+const SAVE_DELAY_MS = 600;
+// The edit waiting to be saved: { uid, profileId, data, timer }, or null. It remembers the profile it was made in,
+// so it can never end up in another one, whichever profile is active by the time it's saved.
+let pendingSave = null;
+let saveEpoch = 0; // numbers the saves, so only the latest one's confirmation changes the sync indicator
 
 function saveState() {
   const toSave = {
@@ -183,22 +181,45 @@ function saveState() {
 
   if (state.user && state.profileId) {
     setSyncStatus('syncing');
-    clearTimeout(cloudSaveTimer);
-    const myEpoch = ++saveEpoch;
-    cloudSaveTimer = setTimeout(() => {
-      window.Firebase.saveProfileData(state.user.uid, state.profileId, toSave)
-        .then(() => {
-          confirmedEpoch = myEpoch;
-          setSyncStatus('synced');
-        })
-        .catch((e) => {
-          confirmedEpoch = myEpoch;
-          console.warn('Cloud sync failed', e);
-          setSyncStatus(navigator.onLine ? 'error' : 'offline');
-        });
-    }, 600);
+    clearTimeout(pendingSave?.timer);
+    pendingSave = {
+      uid: state.user.uid,
+      profileId: state.profileId,
+      data: toSave,
+      timer: setTimeout(flushPendingSave, SAVE_DELAY_MS)
+    };
   }
 }
+
+// Saves the waiting edit now. Firestore has it on the device from here on, and syncs it when it can.
+function flushPendingSave() {
+  if (!pendingSave) return;
+  const { uid, profileId, data, timer } = pendingSave;
+  clearTimeout(timer);
+  pendingSave = null;
+  const epoch = ++saveEpoch;
+  const isLatest = () => epoch === saveEpoch && !pendingSave;
+  window.Firebase.saveProfileData(uid, profileId, data)
+    .then(() => { if (isLatest()) setSyncStatus('synced'); })
+    .catch((e) => {
+      console.warn('Cloud sync failed', e);
+      if (isLatest()) setSyncStatus(navigator.onLine ? 'error' : 'offline');
+    });
+}
+
+// Drops the waiting edit of a profile that is about to be reset or deleted, so it can't undo that.
+function discardPendingSave(profileId) {
+  if (pendingSave?.profileId !== profileId) return;
+  clearTimeout(pendingSave.timer);
+  pendingSave = null;
+  setSyncStatus(navigator.onLine ? 'synced' : 'offline');
+}
+
+// The app may be closed for good once it's in the background, so don't leave an edit waiting.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushPendingSave();
+});
+window.addEventListener('pagehide', flushPendingSave);
 
 const syncIndicator = document.getElementById('sync-indicator');
 
@@ -516,7 +537,7 @@ function renderManageTrackedLiftsModalBody() {
         <div class="plate-list-row">
           <span style="display:flex;align-items:center;gap:8px;">
             <span class="chart-legend-swatch" style="background:${t.color};"></span>
-            ${t.label}
+            ${escapeHtml(t.label)}
           </span>
           ${noSbd ? `
             <label style="display:flex;align-items:center;gap:4px;font-size:0.75rem;color:var(--text-muted);flex:none;">
@@ -624,14 +645,14 @@ function showProgressPointDetail(key, week) {
       <button class="btn btn-secondary btn-block mt-4" onclick="closeModal();goSetup();">Go to Setup</button>
     `;
   } else if (!point) {
-    body = `<p>Nothing logged for ${candidate.label} in Week ${week}.</p>`;
+    body = `<p>Nothing logged for ${escapeHtml(candidate.label)} in Week ${week}.</p>`;
   } else {
     const day = PROGRAM[String(week)]?.days[point.dayIdx];
     const dayName = day ? day.name : `Day ${point.dayIdx + 1}`;
     const log = point.log || {};
     body = `
       <div class="form-group"><label>Day</label><p class="log-readonly-value">${dayName} (Week ${week})</p></div>
-      <div class="form-group"><label>Logged</label><p class="log-readonly-value">${log.weightUsed || '—'} × ${log.repsDone || '—'}${log.rpe ? ` @RPE ${log.rpe}` : ''}</p></div>
+      <div class="form-group"><label>Logged</label><p class="log-readonly-value">${escapeHtml(log.weightUsed || '—')} × ${escapeHtml(log.repsDone || '—')}${log.rpe ? ` @RPE ${escapeHtml(log.rpe)}` : ''}</p></div>
       <div class="form-group"><label>Estimated 1RM</label><p class="log-readonly-value">${point.value}</p></div>
       <button class="btn btn-primary btn-block mt-4" onclick="closeModal();goToWeekDay(${week}, ${point.dayIdx});">Go to Day</button>
     `;
@@ -696,7 +717,7 @@ function renderProgressChart(candidates, seriesByKey) {
     return `
       <div class="chart-legend-item ${c.hidden ? 'inactive' : ''}" style="cursor:pointer" onclick="toggleProgressLiftActive('${c.key}')">
         <span class="chart-legend-swatch" style="background:${c.color}"></span>
-        <span>${c.label}</span>
+        <span>${escapeHtml(c.label)}</span>
         <span class="chart-legend-value">${latest ? latest.value : '—'}</span>
       </div>
     `;
@@ -704,7 +725,7 @@ function renderProgressChart(candidates, seriesByKey) {
 
   const omitted = candidates.filter((c) => !withData.includes(c));
   const omittedNote = omitted.length
-    ? `<p class="note">${omitted.map((c) => c.label).join(' & ')} — no data yet.</p>` : '';
+    ? `<p class="note">${omitted.map((c) => escapeHtml(c.label)).join(' &amp; ')} — no data yet.</p>` : '';
 
   return `
     <svg viewBox="0 0 ${W} ${H}" class="progress-chart-svg" preserveAspectRatio="xMidYMid meet">
@@ -953,7 +974,7 @@ function renderHome() {
           const latest = latestProgressValue(computeLiftProgress(id));
           return `
             <div class="setup-stat">
-              <div class="label">${t.label}</div>
+              <div class="label">${escapeHtml(t.label)}</div>
               <div class="value">${latest != null ? latest : '—'}</div>
             </div>
           `;
@@ -991,7 +1012,7 @@ function renderHome() {
       <div class="week-item" onclick="goWeek(${i})">
         <div class="week-num">${i}</div>
         <div class="week-info">
-          <h3>${short}</h3>
+          <h3>${escapeHtml(short)}</h3>
           <p>${w?.days?.length || 0} days</p>
         </div>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--text-dim)" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
@@ -1033,19 +1054,19 @@ function renderSetup() {
         <div class="form-row">
           <div>
             <input type="text" inputmode="decimal" placeholder="Weight"
-              value="${m.weight || ''}"
+              value="${escapeHtml(m.weight || '')}"
               onchange="this.value = updateMax('${lift.key}','weight',this.value)"
               oninput="updateMax('${lift.key}','weight',this.value)" />
           </div>
           <div>
             <input type="text" inputmode="numeric" placeholder="Reps"
-              value="${m.reps || ''}"
+              value="${escapeHtml(m.reps || '')}"
               onchange="this.value = updateMax('${lift.key}','reps',this.value)"
               oninput="updateMax('${lift.key}','reps',this.value)" />
           </div>
           <div>
             <input type="text" inputmode="decimal" placeholder="RPE" step="0.5" min="1" max="10"
-              value="${m.rpe || ''}"
+              value="${escapeHtml(m.rpe || '')}"
               onchange="this.value = updateMax('${lift.key}','rpe',this.value)"
               oninput="updateMax('${lift.key}','rpe',this.value)" />
           </div>
@@ -1078,7 +1099,7 @@ function renderWeek() {
   let html = `
     <div class="day-header">
       <h2>Week ${state.currentWeek}</h2>
-      <p>${state.weekTitles?.[state.currentWeek] || w.title}</p>
+      <p>${escapeHtml(state.weekTitles?.[state.currentWeek] || w.title)}</p>
     </div>
     <button class="btn btn-secondary mb-2" onclick="goTable(${state.currentWeek})">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
@@ -1112,14 +1133,14 @@ function renderTableViewDayTable(week, dayIdx, day) {
     const log = state.logs[getLogKey(week, dayIdx, exIdx)] || {};
     rows += `
       <tr class="${isMain ? 'main-lift-row' : ''}">
-        <td class="col-exercise">${ex.name}</td>
-        <td>${ex.sets || '—'}</td>
-        <td>${ex.reps || '—'}</td>
-        <td>${ex.intensity || '—'}</td>
+        <td class="col-exercise">${escapeHtml(ex.name)}</td>
+        <td>${escapeHtml(ex.sets || '—')}</td>
+        <td>${escapeHtml(ex.reps || '—')}</td>
+        <td>${escapeHtml(ex.intensity || '—')}</td>
         <td>${load != null ? load : '—'}</td>
-        <td class="col-logged">${log.weightUsed || '—'}</td>
-        <td class="col-logged">${log.repsDone || '—'}</td>
-        <td class="col-logged">${log.rpe ? `<span class="badge ${rpeColorClass(log.rpe)}">${log.rpe}</span>` : '—'}</td>
+        <td class="col-logged">${escapeHtml(log.weightUsed || '—')}</td>
+        <td class="col-logged">${escapeHtml(log.repsDone || '—')}</td>
+        <td class="col-logged">${log.rpe ? `<span class="badge ${rpeColorClass(log.rpe)}">${escapeHtml(log.rpe)}</span>` : '—'}</td>
       </tr>
     `;
   });
@@ -1163,7 +1184,7 @@ function renderTableView() {
     const w = PROGRAM[String(week)];
     if (!w) return;
     html += `<div class="program-week-block">`;
-    html += `<div class="program-week-banner">${state.weekTitles?.[week] || w.title}</div>`;
+    html += `<div class="program-week-banner">${escapeHtml(state.weekTitles?.[week] || w.title)}</div>`;
     w.days.forEach((day, dayIdx) => {
       html += renderTableViewDayTable(week, dayIdx, day);
     });
@@ -1193,7 +1214,7 @@ function renderDay() {
   let html = `
     <div class="day-header">
       <h2>${day.name}</h2>
-      <p>${state.weekTitles?.[week] || w.title}</p>
+      <p>${escapeHtml(state.weekTitles?.[week] || w.title)}</p>
     </div>
   `;
 
@@ -1209,7 +1230,7 @@ function renderDay() {
     html += `
       <div class="exercise ${isMain ? 'main-lift' : 'accessory'}">
         <div class="exercise-header">
-          <div class="exercise-name">${ex.name}</div>
+          <div class="exercise-name">${escapeHtml(ex.name)}</div>
           ${state.readOnly ? '' : `
           <div class="exercise-actions">
             <button class="btn-icon" style="width:32px;height:32px;" onclick="openEditModal(${week},${dayIdx},${exIdx})" title="Edit">
@@ -1221,13 +1242,13 @@ function renderDay() {
           </div>
           `}
         </div>
-        ${ex.note ? `<div class="exercise-note">${ex.note}</div>` : ''}
+        ${ex.note ? `<div class="exercise-note">${escapeHtml(ex.note)}</div>` : ''}
         <div class="exercise-meta">
-          <div class="meta-item"><strong>${ex.sets || '—'}</strong> sets</div>
-          <div class="meta-item"><strong>${ex.reps || '—'}</strong> reps</div>
-          ${ex.intensity ? `<div class="meta-item">${ex.intensity}</div>` : ''}
+          <div class="meta-item"><strong>${escapeHtml(ex.sets || '—')}</strong> sets</div>
+          <div class="meta-item"><strong>${escapeHtml(ex.reps || '—')}</strong> reps</div>
+          ${ex.intensity ? `<div class="meta-item">${escapeHtml(ex.intensity)}</div>` : ''}
           ${load != null ? `<div class="load-badge has-plate-toggle" onclick="togglePlateBreakdown('main-${logKey}')">${load}${renderPlateToggleButton(`main-${logKey}`)}</div>` : ''}
-          ${ex.type === 'rpe' && ex.rpe ? `<div class="load-badge rpe-badge ${rpeColorClass(ex.rpe)}">@RPE ${ex.rpe}</div>` : ''}
+          ${ex.type === 'rpe' && ex.rpe ? `<div class="load-badge rpe-badge ${rpeColorClass(ex.rpe)}">@RPE ${escapeHtml(ex.rpe)}</div>` : ''}
         </div>
         ${load != null && state.plateBreakdownOpen[`main-${logKey}`] ? renderPlateInlineDetail(load) : ''}
         ${isMain && load != null ? renderWarmupBlock(week, dayIdx, exIdx, load) : ''}
@@ -1235,26 +1256,26 @@ function renderDay() {
           <div>
             <label>Weight Used</label>
             ${state.readOnly
-              ? `<p class="log-readonly-value">${log.weightUsed || '—'}</p>`
+              ? `<p class="log-readonly-value">${escapeHtml(log.weightUsed || '—')}</p>`
               : `<input type="text" inputmode="decimal" placeholder="—"
-              value="${log.weightUsed || ''}"
+              value="${escapeHtml(log.weightUsed || '')}"
               onchange="this.value = saveLog(${week},${dayIdx},${exIdx},'weightUsed',this.value)" />`}
           </div>
           <div>
             <label>Reps Done</label>
             ${state.readOnly
-              ? `<p class="log-readonly-value">${log.repsDone || '—'}</p>`
+              ? `<p class="log-readonly-value">${escapeHtml(log.repsDone || '—')}</p>`
               : `<input type="text" inputmode="numeric" placeholder="—"
-              value="${log.repsDone || ''}"
+              value="${escapeHtml(log.repsDone || '')}"
               onchange="this.value = saveLog(${week},${dayIdx},${exIdx},'repsDone',this.value)" />`}
           </div>
           <div>
             <label>RPE</label>
             ${state.readOnly
-              ? `<p class="log-readonly-value ${rpeColorClass(log.rpe)}">${log.rpe || '—'}</p>`
+              ? `<p class="log-readonly-value ${rpeColorClass(log.rpe)}">${escapeHtml(log.rpe || '—')}</p>`
               : `<input type="text" inputmode="decimal" step="0.5" placeholder="—"
               class="${rpeColorClass(log.rpe)}"
-              value="${log.rpe || ''}"
+              value="${escapeHtml(log.rpe || '')}"
               oninput="this.className = rpeColorClass(this.value)"
               onchange="this.value = saveLog(${week},${dayIdx},${exIdx},'rpe',this.value); this.className = rpeColorClass(this.value);" />`}
           </div>
@@ -1329,12 +1350,12 @@ function renderWarmupBlock(week, dayIdx, exIdx, defaultWeight) {
     html += `
       <div class="warmup-table-wrap">
         <div class="warmup-table-header" onclick="toggleWarmupExpanded(${week},${dayIdx},${exIdx})">
-          <span>${WARMUP_SCHEMES[warmup.scheme].label} Warmup — target ${warmup.targetWeight}</span>
+          <span>${WARMUP_SCHEMES[warmup.scheme].label} Warmup — target ${escapeHtml(warmup.targetWeight)}</span>
           <svg class="chevron ${warmup.expanded ? 'open' : ''}" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
         </div>
         <div class="warmup-recalibrate ${warmup.expanded ? '' : 'hidden'}">
           <label>Target Weight</label>
-          <input type="text" inputmode="decimal" value="${warmup.targetWeight}"
+          <input type="text" inputmode="decimal" value="${escapeHtml(warmup.targetWeight)}"
             onchange="recalibrateWarmup(${week},${dayIdx},${exIdx},this.value)" />
         </div>
         <table class="warmup-table ${warmup.expanded ? '' : 'hidden'}">
@@ -1569,7 +1590,7 @@ function renderPlateCalculator() {
     <div class="card" id="plate-summary">${renderPlateSummary(breakdown)}</div>
     <div class="form-group" style="margin-top:16px;">
       <label>Weight (${getPlateUnit()})</label>
-      <input type="text" inputmode="decimal" placeholder="0" value="${state.plateCalcWeight}"
+      <input type="text" inputmode="decimal" placeholder="0" value="${escapeHtml(state.plateCalcWeight)}"
         oninput="updatePlateCalcWeight(this.value)" />
     </div>
   `;
@@ -1587,7 +1608,7 @@ function renderRpeCalc() {
       <div class="form-group">
         <label>Weight (${getPlateUnit()})</label>
         <input type="text" inputmode="decimal" placeholder="0"
-          value="${rc.weight}"
+          value="${escapeHtml(rc.weight)}"
           onchange="this.value = updateRpeCalc('weight', this.value)"
           oninput="updateRpeCalc('weight', this.value)" />
       </div>
@@ -1704,7 +1725,7 @@ function renderWarmupCalcScreen() {
   let html = `
     <div class="form-group">
       <label>Target Weight (${getPlateUnit()})</label>
-      <input type="text" inputmode="decimal" placeholder="0" value="${wc.targetWeight}"
+      <input type="text" inputmode="decimal" placeholder="0" value="${escapeHtml(wc.targetWeight)}"
         oninput="updateWarmupCalcWeight(this.value)" />
     </div>
     <div class="warmup-buttons mt-2">
@@ -1899,18 +1920,55 @@ function defaultProfileData() {
   };
 }
 
+// Shared profiles and imported files are written by other people. Text is escaped where it's shown, but these values
+// end up inside onclick, style or calculations, so only the formats the app itself creates are let in.
+function cleanTrackedLifts(trackedLifts) {
+  const clean = {};
+  Object.entries(trackedLifts || {}).forEach(([id, t]) => {
+    if (!/^[a-z0-9-]+$/.test(id) || !t) return;
+    const color = ACCESSORY_CHART_PALETTE.includes(t.color)
+      ? t.color
+      : ACCESSORY_CHART_PALETTE[Object.keys(clean).length % ACCESSORY_CHART_PALETTE.length];
+    clean[id] = { ...t, label: String(t.label ?? ''), color };
+  });
+  return clean;
+}
+
+function cleanPlateSettings(settings) {
+  const clean = defaultPlateSettings();
+  if (!settings) return clean;
+  clean.barbellKg = Number(settings.barbellKg) || clean.barbellKg;
+  clean.barbellLb = Number(settings.barbellLb) || clean.barbellLb;
+  clean.collars = !!settings.collars;
+  ['platesKg', 'platesLb'].forEach((unit) => {
+    Object.keys(clean[unit]).forEach((denom) => {
+      const plate = settings[unit]?.[denom];
+      if (plate) clean[unit][denom] = { count: Number(plate.count) || 0, unlimited: !!plate.unlimited };
+    });
+  });
+  return clean;
+}
+
+// Replaces everything that belongs to a profile. Missing fields get defaults, so nothing carries over from the
+// profile that was open before.
+function applyProfileData(data) {
+  const defaults = defaultProfileData();
+  state.maxes = data.maxes || defaults.maxes;
+  state.rounding = Number(data.rounding) > 0 ? Number(data.rounding) : defaults.rounding;
+  state.customExercises = data.customExercises || defaults.customExercises;
+  state.logs = data.logs || defaults.logs;
+  state.plateSettings = cleanPlateSettings(data.plateSettings);
+  state.trackedLifts = cleanTrackedLifts(data.trackedLifts);
+  state.trackSbd = data.trackSbd !== false;
+  state.weekTitles = data.weekTitles || defaults.weekTitles;
+}
+
 function resetAllData() {
   if (confirm('Reset all maxes, logs, custom exercises, and tracked lifts? This cannot be undone.')) {
+    discardPendingSave(state.profileId);
     localStorage.removeItem(STORAGE_KEY);
     const defaults = defaultProfileData();
-    state.maxes = defaults.maxes;
-    state.rounding = defaults.rounding;
-    state.customExercises = defaults.customExercises;
-    state.logs = defaults.logs;
-    state.plateSettings = defaults.plateSettings;
-    state.trackedLifts = defaults.trackedLifts;
-    state.trackSbd = defaults.trackSbd;
-    state.weekTitles = defaults.weekTitles;
+    applyProfileData(defaults);
     if (state.user && state.profileId) {
       window.Firebase.saveProfileData(state.user.uid, state.profileId, defaults)
         .catch((e) => console.warn('Cloud reset failed', e));
@@ -1982,11 +2040,9 @@ async function handleGoogleSignIn() {
 }
 
 async function signOutHandler() {
+  flushPendingSave();
   stopWatchingUserDoc();
-  if (state.profileUnsubscribe) {
-    state.profileUnsubscribe();
-    state.profileUnsubscribe = null;
-  }
+  stopWatchingProfile();
   try {
     await window.Firebase.signOutUser();
   } catch (e) {
@@ -1996,38 +2052,50 @@ async function signOutHandler() {
 }
 
 // ========== PROFILES ==========
-// Returns a promise that resolves once the first snapshot has been received, so callers
-// can await the initial load without a separate one-shot getDoc before this attaches -
-// the listener's own first callback IS that initial read.
+let cancelProfileLoad = null; // set while a profile's first data is on its way
+
+function stopWatchingProfile() {
+  cancelProfileLoad?.();
+  if (state.profileUnsubscribe) {
+    state.profileUnsubscribe();
+    state.profileUnsubscribe = null;
+  }
+}
+
+// Opens a profile and keeps it up to date. The previous profile stays fully active until the new one's data is
+// here, and then the two change places in one go, so one profile's data is never shown or saved under another's id.
+// Resolves to true once that has happened, or to false if another profile was opened (or the user left) first.
 function subscribeToProfile(profileId) {
-  if (state.profileUnsubscribe) state.profileUnsubscribe();
-  let resolveFirstSnapshot;
-  const firstSnapshot = new Promise((resolve) => { resolveFirstSnapshot = resolve; });
-  let gotFirstSnapshot = false;
-  state.profileUnsubscribe = window.Firebase.watchCurrentProfile(state.user.uid, profileId, (data) => {
-    if (!gotFirstSnapshot) {
-      gotFirstSnapshot = true;
-      resolveFirstSnapshot();
-    }
-    // A local write is still queued or in flight (saveEpoch ahead of confirmedEpoch) - this
-    // snapshot can only be a stale echo of an older write, so applying it would clobber a
-    // newer local change (e.g. an edit immediately followed by a reset). Skip it; once our
-    // own pending write confirms, the next snapshot will correctly reflect it.
-    if (confirmedEpoch < saveEpoch) return;
-    if (!data) return;
-    const active = document.activeElement;
-    const isEditingInput = active && mainEl.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'SELECT');
-    if (data.maxes) state.maxes = data.maxes;
-    if (data.rounding) state.rounding = data.rounding;
-    if (data.customExercises) state.customExercises = data.customExercises;
-    if (data.logs) state.logs = data.logs;
-    if (data.plateSettings) state.plateSettings = data.plateSettings;
-    state.trackedLifts = data.trackedLifts || {};
-    state.trackSbd = data.trackSbd !== false;
-    state.weekTitles = data.weekTitles || {};
-    if (!isEditingInput) render();
+  cancelProfileLoad?.();
+  return new Promise((resolve) => {
+    let loaded = false;
+    const unsubscribe = window.Firebase.watchCurrentProfile(state.user.uid, profileId, (data) => {
+      if (!loaded) {
+        loaded = true;
+        cancelProfileLoad = null;
+        flushPendingSave(); // an edit made in the previous profile
+        stopWatchingProfile();
+        state.profileUnsubscribe = unsubscribe;
+        state.profileId = profileId;
+        applyProfileData(data);
+        render();
+        resolve(true);
+        return;
+      }
+      // This data doesn't include an edit that is still waiting to be saved. Once saved it always does, confirmed by
+      // the server or not, so there's no need to hold updates back any longer than that.
+      if (pendingSave) return;
+      applyProfileData(data);
+      const active = document.activeElement;
+      const isEditingInput = active && mainEl.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'SELECT');
+      if (!isEditingInput) render();
+    });
+    cancelProfileLoad = () => {
+      cancelProfileLoad = null;
+      unsubscribe();
+      resolve(false);
+    };
   });
-  return firstSnapshot;
 }
 
 // Confirms which profile is now active, by name (also when the tapped profile was already active).
@@ -2038,6 +2106,7 @@ function showSwitchedToast(profileId) {
 
 async function switchProfile(profileId) {
   if (profileId === state.profileId) {
+    cancelProfileLoad?.(); // changed their mind while another profile was loading
     state.view = 'home';
     render();
     showSwitchedToast(profileId);
@@ -2045,13 +2114,12 @@ async function switchProfile(profileId) {
   }
   try {
     const uid = state.user.uid;
+    if (!(await subscribeToProfile(profileId))) return;
     // Not awaited: Firestore write promises resolve only when the server confirms, so awaiting
     // this made switching slow on a bad connection and hang forever offline. The write is still
     // queued locally and syncs when the connection allows.
     window.Firebase.setCurrentProfileId(uid, profileId)
       .catch((e) => console.warn('Could not save current profile', e));
-    state.profileId = profileId;
-    await subscribeToProfile(profileId);
     state.view = 'home';
     render();
     showSwitchedToast(profileId);
@@ -2167,7 +2235,7 @@ function renderShareModalBody() {
       <div class="plate-list">
         ${emails.length === 0 ? '<p class="note">No one has view access yet.</p>' : emails.map((email, idx) => `
           <div class="plate-list-row">
-            <span>${email}</span>
+            <span>${escapeHtml(email)}</span>
             <button class="btn-icon" style="width:28px;height:28px;flex:none;" onclick="removeViewerEmail(${idx})" title="Remove">&times;</button>
           </div>
         `).join('')}
@@ -2459,17 +2527,11 @@ async function resetProfileHandler(profileId) {
   try {
     const uid = state.user.uid;
     const defaults = defaultProfileData();
+    discardPendingSave(profileId);
     await window.Firebase.saveProfileData(uid, profileId, defaults, { waitForServer: false });
 
     if (profileId === state.profileId) {
-      state.maxes = defaults.maxes;
-      state.rounding = defaults.rounding;
-      state.customExercises = defaults.customExercises;
-      state.logs = defaults.logs;
-      state.plateSettings = defaults.plateSettings;
-      state.trackedLifts = defaults.trackedLifts;
-      state.trackSbd = defaults.trackSbd;
-      state.weekTitles = defaults.weekTitles;
+      applyProfileData(defaults);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(defaults));
     }
     showToast('Profile reset to default');
@@ -2574,17 +2636,11 @@ async function resetToBlueprintHandler(profileId, blueprintId, blueprintName) {
       weekTitles: bp.weekTitles || {},
       logs: {}
     };
+    discardPendingSave(profileId);
     await window.Firebase.saveProfileData(uid, profileId, seed, { waitForServer: false });
 
     if (profileId === state.profileId) {
-      state.maxes = seed.maxes;
-      state.rounding = seed.rounding;
-      state.customExercises = seed.customExercises;
-      state.logs = seed.logs;
-      state.plateSettings = seed.plateSettings;
-      state.trackedLifts = seed.trackedLifts;
-      state.trackSbd = seed.trackSbd;
-      state.weekTitles = seed.weekTitles;
+      applyProfileData(seed);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
     }
     showToast(`Reset to blueprint "${blueprintName}"`);
@@ -2675,6 +2731,7 @@ async function deleteProfileHandler(profileId) {
   if (!confirm(`Delete "${p ? p.name : 'this profile'}"? This cannot be undone.`)) return;
   try {
     const uid = state.user.uid;
+    discardPendingSave(profileId); // saving it afterwards would bring the profile back
     await window.Firebase.deleteProfile(uid, profileId);
     state.profiles = await window.Firebase.listProfiles(uid, { preferCache: true });
     if (state.profileId === profileId) {
@@ -2746,7 +2803,7 @@ function clearDayLogs(week, dayIdx) {
 function trackedLiftFormGroupHtml(selectedId) {
   const entries = Object.entries(state.trackedLifts || {}).sort((a, b) => a[1].label.localeCompare(b[1].label));
   const options = entries.map(([id, t]) =>
-    `<option value="${id}" ${selectedId === id ? 'selected' : ''}>${t.label}</option>`
+    `<option value="${id}" ${selectedId === id ? 'selected' : ''}>${escapeHtml(t.label)}</option>`
   ).join('');
   return `
     <div class="form-group" id="edit-tracked-group">
@@ -2770,25 +2827,25 @@ function exerciseFormFieldsHtml(ex) {
   return `
     <div class="form-group">
       <label>Name</label>
-      <input type="text" id="edit-name" placeholder="e.g. Face Pulls" value="${ex.name || ''}" />
+      <input type="text" id="edit-name" placeholder="e.g. Face Pulls" value="${escapeHtml(ex.name || '')}" />
     </div>
     <div class="form-row">
       <div class="form-group">
         <label>Sets</label>
-        <input type="text" id="edit-sets" placeholder="3" value="${ex.sets || ''}" />
+        <input type="text" id="edit-sets" placeholder="3" value="${escapeHtml(ex.sets || '')}" />
       </div>
       <div class="form-group">
         <label>Reps</label>
-        <input type="text" id="edit-reps" placeholder="10-12" value="${ex.reps || ''}" />
+        <input type="text" id="edit-reps" placeholder="10-12" value="${escapeHtml(ex.reps || '')}" />
       </div>
     </div>
     <div class="form-group">
       <label>Intensity (e.g. 75%, RPE 7, or leave blank)</label>
-      <input type="text" id="edit-intensity" placeholder="RPE 7" value="${ex.intensity || ''}" />
+      <input type="text" id="edit-intensity" placeholder="RPE 7" value="${escapeHtml(ex.intensity || '')}" />
     </div>
     <div class="form-group">
       <label>Note (equipment, etc.)</label>
-      <input type="text" id="edit-note" placeholder="e.g. trap bar, close grip" value="${ex.note || ''}" />
+      <input type="text" id="edit-note" placeholder="e.g. trap bar, close grip" value="${escapeHtml(ex.note || '')}" />
     </div>
     <div class="form-group ${state.trackSbd === false ? 'hidden' : ''}">
       <label>Lift for load calc (optional)</label>
@@ -2810,7 +2867,7 @@ function exerciseFormFieldsHtml(ex) {
     </div>
     <div class="form-group ${ex.type === 'percentage' ? '' : 'hidden'}" id="edit-percent-group">
       <label>Percent (0–1, e.g. 0.75 for 75%)</label>
-      <input type="text" inputmode="decimal" id="edit-percent" value="${ex.percent != null ? ex.percent : ''}" />
+      <input type="text" inputmode="decimal" id="edit-percent" value="${escapeHtml(ex.percent ?? '')}" />
     </div>
   `;
 }
@@ -3219,9 +3276,10 @@ async function loadUserProfileContext(uid) {
     profileId = existing[0]?.id || null;
   }
 
-  state.profileId = profileId;
   if (profileId) {
     await subscribeToProfile(profileId);
+  } else {
+    state.profileId = null;
   }
   state.profiles = await window.Firebase.listProfiles(uid, { preferCache: true });
   refreshProfileListInBackground(uid);
@@ -3249,7 +3307,7 @@ async function loadSharedProfileContext() {
     if (!data) throw new Error('Shared profile not found');
     applySharedProfileData(data);
     state.readOnly = true;
-    if (state.profileUnsubscribe) state.profileUnsubscribe();
+    stopWatchingProfile();
     state.profileUnsubscribe = window.Firebase.watchCurrentProfile(uid, profileId, applySharedProfileData);
     if (state.view === 'auth') {
       state.view = 'home';
@@ -3266,22 +3324,12 @@ async function loadSharedProfileContext() {
 
 function applySharedProfileData(data) {
   state.sharedView.profileName = data.name || 'Shared Profile';
-  if (data.maxes) state.maxes = data.maxes;
-  if (data.rounding) state.rounding = data.rounding;
-  state.customExercises = data.customExercises || {};
-  state.logs = data.logs || {};
-  if (data.plateSettings) state.plateSettings = data.plateSettings;
-  state.trackedLifts = data.trackedLifts || {};
-  state.trackSbd = data.trackSbd !== false;
-  state.weekTitles = data.weekTitles || {};
+  applyProfileData(data);
   render();
 }
 
 function exitSharedView() {
-  if (state.profileUnsubscribe) {
-    state.profileUnsubscribe();
-    state.profileUnsubscribe = null;
-  }
+  stopWatchingProfile();
   state.sharedView = null;
   state.readOnly = false;
   history.replaceState(null, '', location.pathname);
@@ -3326,10 +3374,7 @@ async function init() {
         await loadUserProfileContext(user.uid);
       } else {
         stopWatchingUserDoc();
-        if (state.profileUnsubscribe) {
-          state.profileUnsubscribe();
-          state.profileUnsubscribe = null;
-        }
+        stopWatchingProfile();
         state.profileId = null;
         state.profiles = [];
         state.view = 'auth';
@@ -3361,7 +3406,7 @@ function showSlowStartupMessage() {
 let updateReady = false;
 
 function applyUpdateIfSafe() {
-  if (!updateReady) return;
+  if (!updateReady || pendingSave) return; // a waiting edit renders again once saved, which retries this
   const modalOpen = !document.getElementById('modal-overlay').classList.contains('hidden');
   const typing = ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName);
   if ((state.view === 'home' || state.view === 'auth') && !modalOpen && !typing) {
