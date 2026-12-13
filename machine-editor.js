@@ -161,9 +161,7 @@ function edit(id) {
         ${[['from', 'From, kg'], ['to', 'To, kg'], ['step', 'Kg between']].map(([name, label]) => `<label>${label}<input data-even="${name}" inputmode="decimal" autocomplete="off" /></label>`).join('')}
         <button class="btn btn-secondary" data-do="even" disabled>Add</button>
         <p class="note">If the steps change along the way, add one series for each.</p></div></details></div>
-    <div class="form-group" role="group" aria-label="Extra plates, kg"><label>Extra plates, kg</label>
-      <div class="plate-chips">${PLATES.map((kg) => `<button class="choice-btn ${machine.plates.includes(kg) ? 'active' : ''}" data-plate="${kg}" aria-pressed="${machine.plates.includes(kg)}">${kg}</button>`).join('')}</div>
-      <p class="note">The small plates you can put on top of the stack. Then you can log them, and a target uses one when that comes closer.</p></div>
+    <div class="form-group" id="machine-plates" role="group" aria-label="Extra plates"></div>
     <div id="machine-measured">
       <h2>Readings</h2>
       <p class="note">Set the machine to a weight and measure what it really is. Four are enough; include the lightest and the heaviest you use.</p>
@@ -188,6 +186,7 @@ function edit(id) {
   root.oninput = onInput;
   root.onchange = onChange;
   drawPicture();
+  drawPlates(false);
   drawReadings();
   drawFormula();
   update();
@@ -400,7 +399,21 @@ function onChange(e) {
   if (fixed) e.target.value = kgText(machine.fixed.find((f) => f.setting === Number(fixed))?.real);
 }
 
+// One line until the person wants to change them, so a stray tap can't.
+let platesOpen = false;
+function drawPlates(open) {
+  platesOpen = open;
+  const own = machine.plates;
+  root.querySelector('#machine-plates').innerHTML = open ? `<label>Extra plates you have, kg</label>
+      <div class="plate-chips">${PLATES.map((kg) => `<button class="choice-btn ${own.includes(kg) ? 'active' : ''}" data-plate="${kg}" aria-pressed="${own.includes(kg)}">${kg}</button>`).join('')}
+        <button class="btn btn-secondary plate-done" data-do="close-plates">Done</button></div>
+      <p class="note">The small plates you can put on top of the stack. Then you can log them, and a target uses one when that comes closer.</p>`
+    : `<div class="machine-plates-line"><span>Extra plates: <strong>${own.length ? `${own.join(', ')} kg` : 'none'}</strong></span>
+        <button class="btn btn-secondary" data-do="open-plates">${own.length ? 'Change' : 'Choose'}</button></div>`;
+}
+
 function onClick(e) {
+  if (platesOpen && !e.target.closest('#machine-plates')) drawPlates(false);
   const plate = e.target.closest('[data-plate]');
   if (plate) {
     const kg = Number(plate.dataset.plate);
@@ -414,7 +427,10 @@ function onClick(e) {
   const { kind } = e.target.dataset;
   if (kind && kind !== machine.kind) { machine.kind = kind; changed(); }
   const action = e.target.closest('[data-do]')?.dataset.do;
-  if (action === 'open-picture') app.openPicture(machine);
+  if (action === 'open-plates' || action === 'close-plates') {
+    drawPlates(action === 'open-plates');
+    root.querySelector('#machine-plates button').focus({ preventScroll: true });
+  } else if (action === 'open-picture') app.openPicture(machine);
   else if (action === 'remove-picture') setPicture({ thumb: null, picture: null });
   else if (action === 'add-reading') {
     machine.readings.push({ setting: null, real: null });
