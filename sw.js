@@ -7,6 +7,7 @@ const APP_SHELL = [
   './styles.css',
   './board.js',
   './board.css',
+  './scheme-editor.js',
   './library.js',
   './manifest.json',
   './program_data.json',

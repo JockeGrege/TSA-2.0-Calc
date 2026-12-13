@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { analyzeProfile, describeGroup, originalLibrary, parseGroup, parseNote, parseReps } from '../library.js';
+import { addGroup, addWeek, analyzeProfile, blockWeeks, copyScheme, describeGroup, duplicateWeek, newScheme, originalLibrary, parseGroup, parseNote, parseNumber, parseRange, parseReps, removeWeek } from '../library.js';
 
 const PROGRAM = JSON.parse(readFileSync(new URL('../program_data.json', import.meta.url), 'utf8'));
 const RULE = 'Add 1-2.5 kg when all sets hit top of range; cap RPE 8.5.';
@@ -132,4 +132,72 @@ test('analysing twice gives the same result and leaves the profile alone', () =>
   const before = structuredClone(profile);
   assert.deepEqual(analyzeProfile(profile, PROGRAM), analyzeProfile(profile, PROGRAM));
   assert.deepEqual(profile, before);
+});
+
+// ---------- Own schemes ----------
+const shape = (scheme) => blockWeeks(scheme).map((w) => (w.test ? 'test' : w.repeats ?? `w${w.week}`));
+
+test('a copy of an original can be edited without touching the original', () => {
+  const original = originalLibrary(PROGRAM).schemes.find((s) => s.id === 'tsa-scheme-deadlift');
+  const copy = copyScheme(original, 'mine', 'Deadlift, my way');
+  copy.weeks[0].sessions[0].groups[0].sets = 99;
+  assert.equal(original.weeks[0].sessions[0].groups[0].sets, 4);
+  assert.equal(copy.locked, false);
+  assert.equal(copy.category, 'accessory');
+  assert.equal(copy.weeks.length, 9);
+});
+
+test('a short scheme repeats until week 8, and the test takes week 9', () => {
+  const scheme = newScheme('s', 'Short');
+  addWeek(scheme);
+  addWeek(scheme);
+  assert.deepEqual(shape(scheme), ['w1', 'w2', 'w3', 1, 2, 3, 1, 2]);
+  scheme.test = { reps: 4, rpe: 9.5 };
+  assert.deepEqual(shape(scheme), ['w1', 'w2', 'w3', 1, 2, 3, 1, 2, 'test']);
+  assert.equal(describeGroup(blockWeeks(scheme).at(-1).sessions[0].groups[0]), '1×4 @ RPE 9.5');
+  scheme.repeat = false;
+  assert.deepEqual(shape(scheme), ['w1', 'w2', 'w3', 'test']);
+});
+
+test('weeks can be added, duplicated and removed, and keep counting correctly', () => {
+  const scheme = newScheme('s', 'Weeks');
+  addWeek(scheme);
+  scheme.weeks[0].sessions[0].groups[0].sets = 5;
+  duplicateWeek(scheme, 0);
+  assert.deepEqual(scheme.weeks.map((w) => [w.week, w.sessions[0].groups[0].sets]), [[1, 5], [2, 5], [3, 3]]);
+  scheme.weeks[1].sessions[0].groups[0].sets = 4;
+  assert.equal(scheme.weeks[0].sessions[0].groups[0].sets, 5);
+  removeWeek(scheme, 0);
+  assert.deepEqual(scheme.weeks.map((w) => [w.week, w.sessions[0].groups[0].sets]), [[1, 4], [2, 3]]);
+});
+
+test('a scheme trained every other week keeps its weeks when one is removed, and gaps can be filled', () => {
+  const scheme = newScheme('s', 'Odd weeks');
+  addWeek(scheme, 3);
+  addWeek(scheme, 5);
+  assert.deepEqual(scheme.weeks.map((w) => w.week), [1, 3, 5]);
+  removeWeek(scheme, 1);
+  assert.deepEqual(scheme.weeks.map((w) => w.week), [1, 5]);
+  addWeek(scheme, 2);
+  assert.deepEqual(scheme.weeks.map((w) => w.week), [1, 2, 5]);
+});
+
+test('a top set goes first, and a back-off starts lighter than the top set', () => {
+  const session = { day: 1, groups: [] };
+  addGroup(session, 'work');
+  session.groups[0].targetKg = 40;
+  session.groups[0].percent = 0.75;
+  addGroup(session, 'top');
+  session.groups.splice(1, 1);
+  addGroup(session, 'backoff');
+  assert.deepEqual(session.groups.map((g) => [g.kind, g.sets, g.targetKg, g.percent]), [['top', 1, 40, 0.75], ['backoff', 3, 34, 0.7]]);
+});
+
+test('numbers can be typed with a comma, and stay within reason', () => {
+  assert.equal(parseNumber('22,5', 'targetKg'), 22.5);
+  assert.equal(parseNumber('', 'rpe'), null);
+  assert.equal(parseNumber('12', 'rpe'), 10);
+  assert.deepEqual(parseRange('12-8'), { min: 8, max: 12 });
+  assert.deepEqual(parseRange('10'), { min: 10, max: 10 });
+  assert.equal(parseRange('abc'), null);
 });

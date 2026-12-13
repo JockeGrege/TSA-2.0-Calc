@@ -5,6 +5,8 @@
 // scheme:   { id, name, category, method, rules, weeks: [{ week, sessions: [{ day, groups: [group] }] }] }
 //   A session is one training day. A group is a number of equal sets:
 //   { kind: 'top' | 'backoff' | 'work', sets, reps: { min, max }, totalReps, hold, rpe, rpeOpen, percent }
+//   Own schemes also have: locked, repeat (start over until the block is full), test (a max test in week 9, or null)
+//   and color. In a group, targetKg is the real weight, never a machine's stack.
 // link:     { exerciseId, schemeId, repOverrides, planned, plannedBasis }
 //   repOverrides and planned are keyed "week-session-group" (session and group counted from 0).
 
@@ -246,5 +248,124 @@ export function describeGroup(g, reps = g.reps) {
   if (g.hold) text += ` + ${g.hold} s hold`;
   if (g.percent != null) text += ` @ ${Math.round(g.percent * 1000) / 10}%`;
   if (g.rpe != null) text += ` @ RPE ${g.rpe}${g.rpeOpen ? '+' : ''}`;
+  if (g.targetKg != null) text += `, ${g.targetKg} kg`;
   return text;
 }
+
+// ========== OWN SCHEMES ==========
+export const METHODS = {
+  double: 'Double progression', percentage: 'Percentage', rpe: 'RPE', time: 'Hold time',
+  fixed: 'Fixed weight', maintenance: 'Maintenance', custom: 'Custom'
+};
+export const BLOCK_WEEKS = 8;  // what a repeating scheme fills; week 9 is the optional test
+export const TEST_WEEK = 9;
+
+const newGroup = (kind) => ({ kind, sets: kind === 'top' ? 1 : 3, reps: { min: 8, max: 12 }, totalReps: null, hold: null, rpe: 8, rpeOpen: false, percent: null, targetKg: null });
+export const DEFAULT_TEST = { reps: 1, rpe: 9.5 };
+
+export function newScheme(id, name) {
+  return {
+    id, schemaVersion: SCHEMA_VERSION, name, category: 'accessory', method: 'double', color: null,
+    rules: { ...ARMWRESTLING_RULES, increment: { ...ARMWRESTLING_RULES.increment } },
+    weeks: [{ week: 1, sessions: [{ day: 1, groups: [newGroup('work')] }] }],
+    locked: false, repeat: true, test: null
+  };
+}
+
+// An editable copy of any scheme, the originals included. Repeats and the test week carry over.
+export function copyScheme(scheme, id, name) {
+  const copy = structuredClone(scheme);
+  return {
+    id, schemaVersion: SCHEMA_VERSION, name,
+    category: copy.category === 'original' ? 'accessory' : copy.category,
+    method: copy.method, color: copy.color ?? null, rules: copy.rules ?? null,
+    weeks: copy.weeks.map((w) => ({ ...w, sessions: w.sessions.map((s) => ({ ...s, groups: s.groups.map((g) => ({ targetKg: null, ...g })) })) })),
+    locked: false, repeat: !!copy.repeat, test: copy.test ?? null
+  };
+}
+
+// The block as it will be trained: a repeating scheme starts over until week 8, and the test takes week 9.
+// Weeks that are a repeat say which week they come from.
+export function blockWeeks(scheme) {
+  const weeks = scheme.weeks.map((w) => ({ ...w, repeats: null }));
+  const last = Math.max(0, ...weeks.map((w) => w.week));
+  if (scheme.repeat && last > 0) {
+    for (let week = last + 1; week <= BLOCK_WEEKS; week++) {
+      const from = ((week - 1) % last) + 1;
+      const source = scheme.weeks.find((w) => w.week === from);
+      if (source) weeks.push({ ...source, week, repeats: from });
+    }
+  }
+  if (!scheme.test) return weeks;
+  const group = { ...newGroup('test'), sets: 1, reps: { min: scheme.test.reps, max: scheme.test.reps }, rpe: scheme.test.rpe };
+  return [...weeks.filter((w) => w.week !== TEST_WEEK), { week: TEST_WEEK, repeats: null, test: true, sessions: [{ day: 1, groups: [group] }] }];
+}
+
+// Adds a week, as a copy of the one before it. Without a number: after the last one. With one: in that gap, for schemes
+// that are only trained some weeks.
+export function addWeek(scheme, week = (scheme.weeks.at(-1)?.week ?? 0) + 1) {
+  const before = scheme.weeks.filter((w) => w.week < week).at(-1) || scheme.weeks[0];
+  scheme.weeks.push(before ? { ...structuredClone(before), week } : { week, sessions: [{ day: 1, groups: [newGroup('work')] }] });
+  scheme.weeks.sort((a, b) => a.week - b.week);
+}
+
+export function duplicateWeek(scheme, index) {
+  const copy = structuredClone(scheme.weeks[index]);
+  copy.week += 1;
+  if (scheme.weeks[index + 1]?.week === copy.week) scheme.weeks.slice(index + 1).forEach((w) => { w.week += 1; });
+  scheme.weeks.splice(index + 1, 0, copy);
+}
+
+// The weeks after it move up, unless the scheme skips weeks on purpose: then the others stay where they are.
+export function removeWeek(scheme, index) {
+  const hasGaps = scheme.weeks.some((w, i) => w.week !== i + 1);
+  scheme.weeks.splice(index, 1);
+  if (!hasGaps) scheme.weeks.slice(index).forEach((w) => { w.week -= 1; });
+}
+
+// A new line copies what's sensible from the line before it: a back-off is lighter than its top set.
+export function addGroup(session, kind) {
+  const before = session.groups.at(-1);
+  const group = before ? { ...structuredClone(before), kind, totalReps: null } : newGroup(kind);
+  group.reps ??= { min: 8, max: 12 };
+  delete group.repsText;
+  if (kind === 'top') {
+    group.sets = 1;
+    session.groups.unshift(group);
+  } else {
+    if (kind === 'backoff') {
+      group.sets = 3;
+      if (before?.targetKg) group.targetKg = Math.round(before.targetKg * 0.85 * 2) / 2;
+      if (before?.percent) group.percent = Math.round((before.percent - 0.05) * 1000) / 1000;
+    }
+    session.groups.push(group);
+  }
+}
+
+const LIMITS = { sets: [1, 20], reps: [1, 100], hold: [0, 600], rpe: [1, 10], percent: [1, 120], targetKg: [0, 1000], increment: [0, 50] };
+
+// "22,5" -> 22.5. Empty or not a number: null. Anything else is kept within what makes sense for the field.
+export function parseNumber(text, field) {
+  const value = parseFloat(String(text ?? '').replace(',', '.'));
+  if (!Number.isFinite(value)) return null;
+  const [min, max] = LIMITS[field];
+  const kept = Math.min(max, Math.max(min, value));
+  return field === 'sets' || field === 'reps' || field === 'hold' ? Math.round(kept) : Math.round(kept * 100) / 100;
+}
+
+// "8-12", "8–12", "12-8" or "10". null when there's no number in it.
+export function parseRange(text) {
+  const [a, b] = String(text ?? '').split(/[-–]/).map((t) => parseNumber(t, 'reps'));
+  if (a == null && b == null) return null;
+  const low = a ?? b;
+  const high = b ?? a;
+  return { min: Math.min(low, high), max: Math.max(low, high) };
+}
+
+export function ruleText({ increment, maxRpe, earnedBy }) {
+  const kg = !increment ? null : increment.min === increment.max ? `${increment.min}` : `${increment.min}–${increment.max}`;
+  const add = kg ? `Add ${kg} kg when ${earnedBy === 'topSet' ? 'the top set reaches' : 'all sets reach'} the top of the rep range.` : '';
+  return `${add}${maxRpe ? ` Stay at or below RPE ${maxRpe}.` : ''}`.trim();
+}
+
+export const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

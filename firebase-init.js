@@ -326,6 +326,35 @@ async function loadBlueprintData(uid, blueprintId) {
   return snap.exists() ? snap.data() : null;
 }
 
+// ---------- Progression library ----------
+// The person's own progression schemes, shared by all their profiles (see library.js for what's in one).
+function schemeDocRef(uid, schemeId) {
+  return doc(db, "users", uid, "schemes", schemeId);
+}
+
+async function listSchemes(uid) {
+  const snap = await readDocs(collection(db, "users", uid, "schemes"), { allowEmpty: true });
+  return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+}
+
+async function saveScheme(uid, scheme) {
+  applyLocally(setDoc(schemeDocRef(uid, scheme.id), { ...scheme, updatedAt: serverTimestamp() }), "the progression");
+}
+
+async function deleteScheme(uid, schemeId) {
+  applyLocally(deleteDoc(schemeDocRef(uid, schemeId)), "the progression's deletion");
+}
+
+// Colours chosen on the board: { groups: { original: "red" }, schemes: { "tsa-scheme-deadlift": "blue" } }.
+async function loadBoardColors(uid) {
+  const snap = await readDoc(userDocRef(uid));
+  return snap.data()?.boardColors || {};
+}
+
+async function saveBoardColors(uid, boardColors) {
+  applyLocally(setDoc(userDocRef(uid), { boardColors }, { mergeFields: ["boardColors"] }), "the board's colours");
+}
+
 // ---------- Link sharing ----------
 // A shared profile has a read-only copy at shares/{code}, where code is the random part of its link. The profile's own
 // shareCode says which code is current; firestore.rules refuses every other one. Each time sharing is turned on it
@@ -432,6 +461,11 @@ window.Firebase = {
   watchSharedProfile,
   onWriteError,
   watchCurrentProfile,
+  listSchemes,
+  saveScheme,
+  deleteScheme,
+  loadBoardColors,
+  saveBoardColors,
   createFirstProfileIfNeeded
 };
 

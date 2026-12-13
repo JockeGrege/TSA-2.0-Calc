@@ -896,7 +896,7 @@ function render() {
   } else if (state.view === 'profiles') {
     headerTitle.textContent = 'Profiles';
     renderProfiles();
-  } else if (state.view === 'board') {
+  } else if (state.view === 'board' || state.view === 'scheme') {
     headerTitle.textContent = 'Board';
     mainEl.innerHTML = '';
   } else if (state.view === 'plates') {
@@ -1905,20 +1905,31 @@ async function goBoard() {
   navigateTo('board');
 }
 
-// Called by render(): the board is a page of its own on top of the app, open while it's the current view.
+// Called by render(): the board and its progression editor are pages of their own on top of the app.
 function updateBoard() {
-  const shouldBeOpen = state.view === 'board';
-  if (shouldBeOpen === boardOpen) return;
+  const shouldBeOpen = state.view === 'board' || state.view === 'scheme';
+  if (shouldBeOpen && !boardOpen) {
+    const { uid } = state.user;
+    flushPendingSave(); // so it shows the latest edit
+    board.open({
+      profiles: state.profiles,
+      profileId: state.profileId,
+      program: PROGRAM,
+      loadProfile: (id) => window.Firebase.loadProfileData(uid, id),
+      saveLayout: (id, boardLayout) => window.Firebase.saveProfileData(uid, id, { boardLayout }, { waitForServer: false }),
+      listSchemes: () => window.Firebase.listSchemes(uid),
+      saveScheme: (scheme) => window.Firebase.saveScheme(uid, scheme),
+      deleteScheme: (id) => window.Firebase.deleteScheme(uid, id),
+      loadColors: () => window.Firebase.loadBoardColors(uid),
+      saveColors: (colors) => window.Firebase.saveBoardColors(uid, colors),
+      openPage: navigateTo,
+      onClose: goBack
+    });
+  } else if (!shouldBeOpen && boardOpen) {
+    board.close();
+  }
+  if (shouldBeOpen) board.showPage(state.view);
   boardOpen = shouldBeOpen;
-  if (!shouldBeOpen) { board.close(); return; }
-  flushPendingSave(); // so it shows the latest edit
-  board.open({
-    profiles: state.profiles,
-    profileId: state.profileId,
-    program: PROGRAM,
-    loadProfile: (id) => window.Firebase.loadProfileData(state.user.uid, id),
-    onClose: goBack
-  });
 }
 
 function goTable(week) {
