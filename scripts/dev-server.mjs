@@ -17,7 +17,7 @@ function connectToEmulators(source) {
   };
   let out = source.replace('initializeAuth,', 'initializeAuth, connectAuthEmulator,').replace('initializeFirestore,', 'initializeFirestore, connectFirestoreEmulator,');
   out = add(out, 'auth.authStateReady()', "connectAuthEmulator(auth, 'http://127.0.0.1:9099');");
-  return add(out, 'const LEGACY_STORAGE_KEY', "connectFirestoreEmulator(db, '127.0.0.1', 8085);");
+  return add(out, 'const DEFAULT_PROFILE_DATA', "connectFirestoreEmulator(db, '127.0.0.1', 8085);");
 }
 
 createServer(async (req, res) => {

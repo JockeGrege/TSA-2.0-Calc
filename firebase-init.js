@@ -69,7 +69,6 @@ try {
 } catch (e) { /* sessionStorage unavailable: nothing to collect */ }
 const db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
 
-const LEGACY_STORAGE_KEY = "tsa9week_v1";
 const DEFAULT_PROFILE_DATA = {
   maxes: {
     squat: { weight: "", reps: "", rpe: "", e1rm: null },
@@ -397,34 +396,11 @@ function watchCurrentProfile(uid, profileId, callback) {
   });
 }
 
-function readLegacyLocalStorage() {
-  try {
-    const raw = localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (!raw) return null;
-    const data = JSON.parse(raw);
-    if (!data || typeof data !== "object") return null;
-    return data;
-  } catch (e) {
-    return null;
-  }
-}
-
-async function importLegacyLocalStorageIfNeeded(uid) {
+// A new account starts with one empty profile. Returns its id, or null if the account already has profiles.
+async function createFirstProfileIfNeeded(uid) {
   const existing = await listProfiles(uid);
   if (existing.length > 0) return null;
-
-  const legacy = readLegacyLocalStorage();
-  const seed = legacy
-    ? {
-        maxes: legacy.maxes || DEFAULT_PROFILE_DATA.maxes,
-        rounding: legacy.rounding || DEFAULT_PROFILE_DATA.rounding,
-        customExercises: legacy.customExercises || {},
-        logs: legacy.logs || {}
-      }
-    : null;
-
-  const name = legacy ? "My Training Block" : "Default";
-  const profileId = await createProfile(uid, name, seed || {});
+  const profileId = await createProfile(uid, "Default");
   await setCurrentProfileId(uid, profileId);
   return profileId;
 }
@@ -456,7 +432,7 @@ window.Firebase = {
   watchSharedProfile,
   onWriteError,
   watchCurrentProfile,
-  importLegacyLocalStorageIfNeeded
+  createFirstProfileIfNeeded
 };
 
 window.__firebaseReady = true;
