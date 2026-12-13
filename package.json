@@ -1,6 +1,6 @@
 {
   "name": "anvil",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "type": "module",
   "private": true,
   "description": "Anvil: TSA 9-week program tracker. Web app (GitHub Pages) and Android app (Capacitor).",
