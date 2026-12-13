@@ -4,7 +4,7 @@
  */
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.7.1';
 // True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
 const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const HEADER_BRAND = '<span class="header-brand" role="img" aria-label="Anvil"></span>';
@@ -878,6 +878,7 @@ function showToast(msg, duration = 2000, action = null) {
 }
 
 function render() {
+  if (state.view !== 'day') platesOpen = null;
   if (!state.authReady) {
     btnBack.classList.add('hidden');
     btnHome.classList.add('hidden');
@@ -3215,16 +3216,25 @@ function plateChipsHtml(week, dayIdx, exIdx, log, machine) {
   const at = `${week},${dayIdx},${exIdx}`;
   const keep = 'onmousedown="event.preventDefault()"'; // as with the options for a weight
   if (platesOpen !== getLogKey(week, dayIdx, exIdx)) return `<button class="plate-open" ${keep} onclick="openPlates(${at})">${on.length ? 'Change extra plates' : 'Add extra plate (optional)'}</button>`;
-  return `<div class="plate-label">Extra plates (optional)</div><div class="plate-chips">${plates.map((kg) => `<button class="choice-btn ${on.includes(kg) ? 'active' : ''}" aria-pressed="${on.includes(kg)}" ${keep} onclick="togglePlate(${at},${kg})">+${kg}</button>`).join('')}</div>`;
+  return `<div class="plate-label">Extra plates (optional)</div><div class="plate-chips">${plates.map((kg) => `<button class="choice-btn ${on.includes(kg) ? 'active' : ''}" aria-pressed="${on.includes(kg)}" ${keep} onclick="togglePlate(${at},${kg})">+${kg}</button>`).join('')}<button class="btn btn-secondary plate-done" ${keep} onclick="closePlates()">Done</button></div>`;
 }
 
 function openPlates(week, dayIdx, exIdx) {
-  const before = platesOpen;
   platesOpen = getLogKey(week, dayIdx, exIdx);
   saveTypedWeight(week, dayIdx, exIdx);
-  const other = before && document.getElementById(`log-machine-${before}`);
-  if (other && before !== platesOpen) showLoggedMachine(...before.split('-').map(Number));
 }
+
+// The plates are only there while choosing, so a stray tap can't change a logged weight.
+function closePlates() {
+  const [week, dayIdx, exIdx] = platesOpen.split('-').map(Number);
+  platesOpen = null;
+  if (document.getElementById(`log-machine-${getLogKey(week, dayIdx, exIdx)}`)) saveTypedWeight(week, dayIdx, exIdx);
+}
+
+// A tap anywhere else closes them. On the way down (capture), as the tapped button may be redrawn after it.
+document.addEventListener('click', (e) => {
+  if (platesOpen && !e.target.closest(`#log-machine-${platesOpen}`)) closePlates();
+}, true);
 
 // The buttons leave the field focused, so what's typed may not be saved yet.
 function saveTypedWeight(week, dayIdx, exIdx) {
