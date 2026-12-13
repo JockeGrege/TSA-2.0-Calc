@@ -3171,7 +3171,7 @@ function loggedMachineHtml(week, dayIdx, exIdx, log) {
 
 let platesOpen = null; // the log whose plates are shown to choose from
 
-// "+ Plate", which opens the plates the machine has. Each can be on or off.
+// A button that opens the plates the machine has. Each can be on or off.
 function plateChipsHtml(week, dayIdx, exIdx, log, machine) {
   if (!machine) return ''; // deleted, or a coach's view
   const on = platesOf(log);
@@ -3179,8 +3179,8 @@ function plateChipsHtml(week, dayIdx, exIdx, log, machine) {
   if (state.readOnly || !plates.length || machine !== machineOf(getExercises(week, dayIdx)[exIdx])) return '';
   const at = `${week},${dayIdx},${exIdx}`;
   const keep = 'onmousedown="event.preventDefault()"'; // as with the options for a weight
-  if (platesOpen !== getLogKey(week, dayIdx, exIdx)) return ` <button ${keep} onclick="openPlates(${at})">${on.length ? 'Change plates' : '+ Plate'}</button>`;
-  return `<div class="plate-chips">${plates.map((kg) => `<button class="choice-btn ${on.includes(kg) ? 'active' : ''}" aria-pressed="${on.includes(kg)}" ${keep} onclick="togglePlate(${at},${kg})">+${kg}</button>`).join('')}</div>`;
+  if (platesOpen !== getLogKey(week, dayIdx, exIdx)) return `<button class="plate-open" ${keep} onclick="openPlates(${at})">${on.length ? 'Change extra plates' : 'Add extra plate (optional)'}</button>`;
+  return `<div class="plate-label">Extra plates (optional)</div><div class="plate-chips">${plates.map((kg) => `<button class="choice-btn ${on.includes(kg) ? 'active' : ''}" aria-pressed="${on.includes(kg)}" ${keep} onclick="togglePlate(${at},${kg})">+${kg}</button>`).join('')}</div>`;
 }
 
 function openPlates(week, dayIdx, exIdx) {
