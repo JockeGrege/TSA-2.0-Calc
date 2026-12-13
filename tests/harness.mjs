@@ -84,6 +84,7 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
     watchUserDoc: () => () => {},
     listProfiles: async () => list(),
     setCurrentProfileId: async () => {},
+    listSchemes: async () => [],
     loadProfileData: async (uid, id) => structuredClone(stored[id]),
     async setLinkSharing(uid, id, on) {
       const shareCode = on ? `code-${++codes}` : null;
@@ -143,7 +144,7 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
   };
   context.window = context;
   vm.createContext(context);
-  vm.runInContext(`${APP_SOURCE}\nwindow.state = state;`, context, { filename: 'app.js' });
+  vm.runInContext(`${APP_SOURCE}\nwindow.state = state;`, context, { filename: 'app.js', importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER });
   await sleep(30);
   return { app: context, state: context.state, stored, element, fire, saved, endSharedView: () => endSharedView() };
 }

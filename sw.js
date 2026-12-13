@@ -1,10 +1,15 @@
-const CACHE_VERSION = 'tsa-shell-v53';
+const CACHE_VERSION = 'tsa-shell-v54';
 
 const APP_SHELL = [
   './',
   './index.html',
   './app.js',
   './styles.css',
+  './board.js',
+  './board.css',
+  './scheme-editor.js',
+  './library.js',
+  './workouts.js',
   './manifest.json',
   './program_data.json',
   './firebase-config.js',

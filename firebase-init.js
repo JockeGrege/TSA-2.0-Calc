@@ -326,11 +326,51 @@ async function loadBlueprintData(uid, blueprintId) {
   return snap.exists() ? snap.data() : null;
 }
 
+// ---------- Progression library ----------
+// The person's own progression schemes, shared by all their profiles (see library.js for what's in one).
+function schemeDocRef(uid, schemeId) {
+  return doc(db, "users", uid, "schemes", schemeId);
+}
+
+async function listSchemes(uid) {
+  const snap = await readDocs(collection(db, "users", uid, "schemes"), { allowEmpty: true });
+  return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+}
+
+async function saveScheme(uid, scheme) {
+  applyLocally(setDoc(schemeDocRef(uid, scheme.id), { ...scheme, updatedAt: serverTimestamp() }), "the progression");
+}
+
+async function deleteScheme(uid, schemeId) {
+  applyLocally(deleteDoc(schemeDocRef(uid, schemeId)), "the progression's deletion");
+}
+
+// What the person wrote or chose for exercises, the same in every profile: { exerciseId: { name, note, category, sides } }.
+async function loadExerciseDetails(uid) {
+  const snap = await readDocs(collection(db, "users", uid, "exercises"), { allowEmpty: true });
+  return Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]));
+}
+
+async function saveExerciseDetails(uid, exerciseId, details) {
+  const ref = doc(db, "users", uid, "exercises", exerciseId);
+  applyLocally(setDoc(ref, { ...details, updatedAt: serverTimestamp() }, { merge: true }), "the exercise");
+}
+
+// Colours chosen on the board: { groups: { original: "red" }, schemes: { "tsa-scheme-deadlift": "blue" } }.
+async function loadBoardColors(uid) {
+  const snap = await readDoc(userDocRef(uid));
+  return snap.data()?.boardColors || {};
+}
+
+async function saveBoardColors(uid, boardColors) {
+  applyLocally(setDoc(userDocRef(uid), { boardColors }, { mergeFields: ["boardColors"] }), "the board's colours");
+}
+
 // ---------- Link sharing ----------
 // A shared profile has a read-only copy at shares/{code}, where code is the random part of its link. The profile's own
 // shareCode says which code is current; firestore.rules refuses every other one. Each time sharing is turned on it
 // gets a new code, so old links never work again. Changes to a profile are written to its copy as well.
-const SHARED_FIELDS = ["name", "maxes", "rounding", "customExercises", "logs", "plateSettings", "trackedLifts", "trackSbd", "weekTitles"];
+const SHARED_FIELDS = ["name", "maxes", "rounding", "customExercises", "e1rms", "logs", "plateSettings", "trackedLifts", "trackSbd", "weekTitles"];
 const shareCodes = new Map(); // profile id -> current code, kept up to date from every profile read below
 
 function shareDocRef(code) {
@@ -432,6 +472,13 @@ window.Firebase = {
   watchSharedProfile,
   onWriteError,
   watchCurrentProfile,
+  listSchemes,
+  saveScheme,
+  deleteScheme,
+  loadExerciseDetails,
+  saveExerciseDetails,
+  loadBoardColors,
+  saveBoardColors,
   createFirstProfileIfNeeded
 };
 

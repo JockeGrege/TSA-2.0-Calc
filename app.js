@@ -4,7 +4,7 @@
  */
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
-const APP_VERSION = '1.5.1';
+const APP_VERSION = '1.6.0';
 // True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
 const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const HEADER_BRAND = '<span class="header-brand" role="img" aria-label="Anvil"></span>';
@@ -113,6 +113,7 @@ const state = {
   // Custom program overrides: { "1-0-3": { name, sets, reps, ... } } keyed by week-dayIdx-exIdx
   // or full custom days stored
   customExercises: {}, // week -> dayIdx -> array of exercises (full override if present)
+  e1rms: {}, // exercise name -> its e1RM in real kg. Not for squat, bench and deadlift: those are in maxes
   logs: {}, // "week-dayIdx-exIdx" -> { weightUsed, repsDone, rpe }
   editing: null, // { week, dayIdx, exIdx } or 'add'
 
@@ -255,6 +256,13 @@ function estimate1RM(weight, reps, rpe) {
   }
   if (!percent || percent <= 0) return null;
   return Math.round((weight / percent) * 10) / 10;
+}
+
+// The weight for a set from an exercise's own e1RM: its percentage, or else the RPE chart at the set's lowest reps. The chart
+// stops at 12 reps and RPE 6; beyond that there's no weight rather than a guess. Also used by the board.
+function weightFromE1rm(e1rm, { percent, reps, rpe }) {
+  const part = percent ?? RPE_CHART[String(rpe)]?.[reps - 1];
+  return e1rm && part ? mround(e1rm * part, 0.5) : null;
 }
 
 function rpeColorClass(rpe) {
@@ -844,11 +852,23 @@ function escapeHtml(text) {
   return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-function showToast(msg, duration = 2000) {
+// action: { label, run }, a button in the message, such as Undo.
+let toastTimer = null;
+function showToast(msg, duration = 2000, action = null) {
   const toast = document.getElementById('toast');
   toast.textContent = msg;
+  if (action) {
+    const button = document.createElement('button');
+    button.textContent = action.label;
+    button.onclick = () => {
+      toast.classList.add('hidden');
+      action.run();
+    };
+    toast.append(button);
+  }
   toast.classList.remove('hidden');
-  setTimeout(() => toast.classList.add('hidden'), duration);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.add('hidden'), duration);
 }
 
 function render() {
@@ -874,6 +894,7 @@ function render() {
 
   if (!state.user && !state.sharedView) state.view = 'auth';
 
+  updateBoard();
   updateE1RMs();
   appEl.classList.toggle('wide-view', state.view === 'table' || state.view === 'progress');
   btnBack.classList.toggle('hidden', state.view === 'home' || state.view === 'auth');
@@ -895,6 +916,9 @@ function render() {
   } else if (state.view === 'profiles') {
     headerTitle.textContent = 'Profiles';
     renderProfiles();
+  } else if (state.view === 'board' || state.view === 'scheme') {
+    headerTitle.textContent = 'Board';
+    mainEl.innerHTML = '';
   } else if (state.view === 'plates') {
     headerTitle.textContent = 'Plate Calculator';
     renderPlateCalculator();
@@ -1147,7 +1171,7 @@ function renderTableViewDayTable(week, dayIdx, day) {
         <td>${escapeHtml(ex.sets || '—')}</td>
         <td>${escapeHtml(ex.reps || '—')}</td>
         <td>${escapeHtml(ex.intensity || '—')}</td>
-        <td>${load != null ? load : '—'}</td>
+        <td>${load ?? escapeHtml(ex.targetKg ?? '—')}</td>
         <td class="col-logged">${escapeHtml(log.weightUsed || '—')}</td>
         <td class="col-logged">${escapeHtml(log.repsDone || '—')}</td>
         <td class="col-logged">${log.rpe ? `<span class="badge ${rpeColorClass(log.rpe)}">${escapeHtml(log.rpe)}</span>` : '—'}</td>
@@ -1257,6 +1281,7 @@ function renderDay() {
           <div class="meta-item"><strong>${escapeHtml(ex.sets || '—')}</strong> sets</div>
           <div class="meta-item"><strong>${escapeHtml(ex.reps || '—')}</strong> reps</div>
           ${ex.intensity ? `<div class="meta-item">${escapeHtml(ex.intensity)}</div>` : ''}
+          ${targetHtml(exercises, exIdx)}
           ${load != null ? `<div class="load-badge has-plate-toggle" onclick="togglePlateBreakdown('main-${logKey}')">${load}${renderPlateToggleButton(`main-${logKey}`)}</div>` : ''}
           ${ex.type === 'rpe' && ex.rpe ? `<div class="load-badge rpe-badge ${rpeColorClass(ex.rpe)}">@RPE ${escapeHtml(ex.rpe)}</div>` : ''}
         </div>
@@ -1499,6 +1524,7 @@ function renderProfiles() {
     <button class="btn btn-secondary btn-block mt-2" onclick="openDuplicateProfileModal()">Duplicate Current Profile</button>
     <button class="btn btn-secondary btn-block mt-2" onclick="openManageBlueprintsModal()">Manage Blueprints</button>
     <button class="btn btn-secondary btn-block mt-2" onclick="importProfileHandler()">Import Profile from File</button>
+    ${IS_NATIVE ? '' : '<button class="btn btn-secondary btn-block mt-2 board-entry" onclick="goBoard()">Open Board</button>'}
     ${themeSection}
     <button class="btn btn-secondary btn-block mt-4" onclick="signOutHandler()">Sign Out</button>
   `;
@@ -1819,7 +1845,8 @@ function resetNavigationToRoot() {
 if (IS_NATIVE) {
   const NativeApp = window.Capacitor.registerPlugin('App');
   NativeApp.addListener('backButton', () => {
-    if (!document.getElementById('modal-overlay').classList.contains('hidden')) closeModal();
+    if (isNoteFullScreen()) toggleNoteFullScreen();
+    else if (!document.getElementById('modal-overlay').classList.contains('hidden')) closeModal();
     else if (state.view !== 'home' && state.view !== 'auth') goBack();
     else NativeApp.minimizeApp();
   });
@@ -1827,6 +1854,7 @@ if (IS_NATIVE) {
 
 window.addEventListener('popstate', () => {
   if (suppressPopstate) { suppressPopstate = false; return; }
+  if (isNoteFullScreen()) { setNoteFullScreen(false); return; }
   if (!document.getElementById('modal-overlay').classList.contains('hidden')) {
     performCloseModal();
   } else {
@@ -1885,6 +1913,95 @@ function goPlates() {
   navigateTo('plates');
 }
 
+// The board (exercises and their progression schemes) is website only and loaded when it's first opened.
+let board = null;
+let boardOpen = false;
+let boardExercise = null; // the exercise it opens on, if any
+
+async function goBoard(exerciseId = null) {
+  try {
+    board ??= await import('./board.js');
+  } catch (e) {
+    console.warn('Could not load the board', e);
+    showToast('Could not open the board. Check your connection.');
+    return;
+  }
+  boardExercise = exerciseId;
+  navigateTo('board');
+}
+
+// Reloading the page on the board comes back to the board.
+const BOARD_PAGE_KEY = 'anvil-board-page';
+let resumeBoard = false;
+if (!IS_NATIVE) {
+  window.addEventListener('pagehide', () => {
+    try {
+      if (boardOpen) sessionStorage.setItem(BOARD_PAGE_KEY, JSON.stringify({ uid: state.user.uid, view: state.view }));
+      else sessionStorage.removeItem(BOARD_PAGE_KEY);
+    } catch (e) { /* storage unavailable: a reload then starts at Home */ }
+  });
+}
+
+function reopenBoardAfterReload(uid) {
+  let saved = null;
+  try {
+    saved = JSON.parse(sessionStorage.getItem(BOARD_PAGE_KEY));
+    sessionStorage.removeItem(BOARD_PAGE_KEY);
+  } catch (e) { /* nothing to reopen */ }
+  // The browser's history still has the entries from before the reload, so Back works as it did.
+  if (saved?.uid !== uid || !history.state?.tsaNav) return;
+  import('./board.js').then((module) => {
+    if (state.user?.uid !== uid || state.view !== 'home') return;
+    board = module;
+    resumeBoard = true;
+    state.viewHistory = saved.view === 'scheme' ? ['home', 'profiles', 'board'] : ['home', 'profiles'];
+    state.view = saved.view;
+    render();
+  }).catch((e) => console.warn('Could not reopen the board', e));
+}
+
+// Called by render(): the board and its progression editor are pages of their own on top of the app.
+function updateBoard() {
+  const shouldBeOpen = state.view === 'board' || state.view === 'scheme';
+  if (shouldBeOpen && !boardOpen) {
+    const resume = resumeBoard;
+    resumeBoard = false;
+    const { uid } = state.user;
+    flushPendingSave(); // so it shows the latest edit
+    board.open({
+      profiles: state.profiles,
+      profileId: state.profileId,
+      program: PROGRAM,
+      resume,
+      exerciseId: boardExercise,
+      loadProfile: (id) => window.Firebase.loadProfileData(uid, id),
+      saveLayout: (id, boardLayout) => window.Firebase.saveProfileData(uid, id, { boardLayout }, { waitForServer: false }),
+      saveLinks: (id, links) => window.Firebase.saveProfileData(uid, id, { links }, { waitForServer: false }),
+      // The active profile's state follows by itself, as with a change made on another device.
+      saveWorkouts: (id, data) => {
+        flushPendingSave();
+        window.Firebase.saveProfileData(uid, id, data, { waitForServer: false });
+      },
+      weightFromE1rm,
+      estimate1RM,
+      toast: showToast,
+      listSchemes: () => window.Firebase.listSchemes(uid),
+      saveScheme: (scheme) => window.Firebase.saveScheme(uid, scheme),
+      deleteScheme: (id) => window.Firebase.deleteScheme(uid, id),
+      loadDetails: () => window.Firebase.loadExerciseDetails(uid),
+      saveDetails: (exerciseId, details) => window.Firebase.saveExerciseDetails(uid, exerciseId, details),
+      loadColors: () => window.Firebase.loadBoardColors(uid),
+      saveColors: (colors) => window.Firebase.saveBoardColors(uid, colors),
+      openPage: navigateTo,
+      onClose: goBack
+    });
+  } else if (!shouldBeOpen && boardOpen) {
+    board.close();
+  }
+  if (shouldBeOpen) board.showPage(state.view);
+  boardOpen = shouldBeOpen;
+}
+
 function goTable(week) {
   state.tableViewWeek = week ?? null;
   navigateTo('table');
@@ -1923,6 +2040,7 @@ function defaultProfileData() {
     },
     rounding: 2.5,
     customExercises: {},
+    e1rms: {},
     logs: {},
     plateSettings: defaultPlateSettings(),
     trackedLifts: {},
@@ -1967,11 +2085,14 @@ function applyProfileData(data) {
   state.maxes = data.maxes || defaults.maxes;
   state.rounding = Number(data.rounding) > 0 ? Number(data.rounding) : defaults.rounding;
   state.customExercises = data.customExercises || defaults.customExercises;
+  // Also from shared profiles and imported files, so only numbers are let in.
+  state.e1rms = Object.fromEntries(Object.entries(data.e1rms || {}).filter(([, kg]) => Number(kg) > 0).map(([name, kg]) => [name, Number(kg)]));
   state.logs = data.logs || defaults.logs;
   state.plateSettings = cleanPlateSettings(data.plateSettings);
   state.trackedLifts = cleanTrackedLifts(data.trackedLifts);
   state.trackSbd = data.trackSbd !== false;
   state.weekTitles = data.weekTitles || defaults.weekTitles;
+  state.links = data.links || {}; // exercises connected to a progression; saved only when one changes
 }
 
 // Session-only display state that belongs to the open profile.
@@ -2373,6 +2494,9 @@ async function duplicateProfileHandler(name) {
     weekTitles: state.weekTitles
   };
   try {
+    // The board's fields are part of the program too. They aren't kept in state.
+    const saved = await window.Firebase.loadProfileData(state.user.uid, state.profileId);
+    for (const field of ['links', 'boardLayout']) if (saved?.[field]) seed[field] = saved[field];
     await window.Firebase.createProfile(state.user.uid, name, seed);
     await refreshProfilesAndToast('Profile duplicated');
   } catch (e) {
@@ -2391,6 +2515,7 @@ async function exportProfileHandler(profileId) {
       maxes: state.maxes,
       rounding: state.rounding,
       customExercises: state.customExercises,
+      e1rms: state.e1rms,
       logs: state.logs,
       plateSettings: state.plateSettings,
       trackedLifts: state.trackedLifts,
@@ -2407,6 +2532,7 @@ async function exportProfileHandler(profileId) {
       maxes: remote.maxes,
       rounding: remote.rounding,
       customExercises: remote.customExercises,
+      e1rms: remote.e1rms || {},
       logs: remote.logs,
       plateSettings: remote.plateSettings,
       trackedLifts: remote.trackedLifts,
@@ -2494,6 +2620,7 @@ async function importParsedProfile(parsed) {
     maxes: parsed.maxes || defaults.maxes,
     rounding: typeof parsed.rounding === 'number' ? parsed.rounding : defaults.rounding,
     customExercises: parsed.customExercises || {},
+    e1rms: parsed.e1rms || {},
     logs: parsed.logs || {},
     plateSettings: parsed.plateSettings || defaults.plateSettings,
     trackedLifts: parsed.trackedLifts || {},
@@ -2820,14 +2947,66 @@ function trackedLiftFormGroupHtml(selectedId) {
   `;
 }
 
+// The real weight in a note such as "Target 45 kg on stack (~28.5 kg real)", for an exercise without a target of its own.
+function noteRealTarget(note) {
+  const m = String(note || '').match(/^Target [\d.]+ kg[^(]*\(~?([\d.]+) kg real\)/i);
+  return m ? Number(m[1]) : null;
+}
+
+// A back-off's weight as a part (0-1) of the top set's: its own value, or else what the note says. Like partOfTop() in
+// library.js.
+function percentOfTop(ex) {
+  if (ex.percentOfTop !== undefined) return ex.percentOfTop;
+  const m = String(ex.note || '').match(/(\d+(?:\.\d+)?)% of (?:the )?top set/i);
+  return m ? Number(m[1]) / 100 : null;
+}
+
+// An exercise's name without its top set or back-off part, which is what its e1RM is stored under. Like splitName() in library.js.
+function exerciseName(name) {
+  const base = String(name ?? '').trim().replace(/\s+-\s+(top set|back-?off)$/i, '');
+  return base === 'Chest-supported Row' ? 'Chest Supported Row' : base;
+}
+const e1rmOf = (ex) => (ex.lift ? null : state.e1rms[exerciseName(ex.name)] ?? null);
+const weightOfLine = (ex, e1rm) => weightFromE1rm(e1rm, { percent: ex.percent, reps: parseInt(ex.sets, 10) ? parseInt(ex.reps, 10) : null, rpe: ex.rpe });
+
+// The weight for a line without a target of its own: a back-off's share of the top set, or else from the e1RM.
+const suggestedWeight = (exercises, exIdx, e1rm = e1rmOf(exercises[exIdx])) =>
+  weightFromTop(exercises, exIdx, e1rm) ?? weightOfLine(exercises[exIdx], e1rm);
+
+// What a back-off's share of the top set comes to, from that top set's target. Always real weight, never what was logged:
+// that can be a machine's stack.
+function weightFromTop(exercises, exIdx, e1rm) {
+  const ex = exercises[exIdx];
+  const part = percentOfTop(ex);
+  if (part == null) return null;
+  const top = exercises.findLast((e, i) => i < exIdx && exerciseName(e.name) === exerciseName(ex.name) && percentOfTop(e) == null);
+  const target = top && (top.targetKg ?? weightOfLine(top, e1rm) ?? noteRealTarget(top.note));
+  return target ? mround(target * part, 0.5) : null;
+}
+
+// The target on a workout card, in real kg. A target of its own comes before a back-off's share of the top set, and
+// that before the e1RM.
+function targetHtml(exercises, exIdx) {
+  const ex = exercises[exIdx];
+  const part = percentOfTop(ex);
+  const kg = ex.targetKg ?? suggestedWeight(exercises, exIdx);
+  const share = part == null ? '' : `${Math.round(part * 1000) / 10}% of top set`;
+  if (kg == null) return share && `<div class="meta-item">${share}</div>`;
+  return `<div class="meta-item"><strong>${escapeHtml(kg)}</strong> kg real${share ? `, ${share}` : ex.targetKg == null ? ', from e1RM' : ' target'}</div>`;
+}
+
 // Shared by openEditModal/openAddModal - `ex` supplies field values (an existing
 // exercise for Edit, a plain object of defaults for Add).
-function exerciseFormFieldsHtml(ex) {
-  return `
+function exerciseFormFieldsHtml(ex, suggested = null) {
+  const isNew = ex.name == null;
+  const nameField = `
     <div class="form-group">
       <label>Name</label>
       <input type="text" id="edit-name" placeholder="e.g. Face Pulls" value="${escapeHtml(ex.name || '')}" />
-    </div>
+    </div>`;
+  const e1rm = e1rmOf(ex);
+  return `
+    ${isNew ? nameField : ''}
     <div class="form-row">
       <div class="form-group">
         <label>Sets</label>
@@ -2843,37 +3022,65 @@ function exerciseFormFieldsHtml(ex) {
       <input type="text" id="edit-intensity" placeholder="RPE 7" value="${escapeHtml(ex.intensity || '')}" />
     </div>
     <div class="form-group">
-      <label>Note (equipment, etc.)</label>
-      <input type="text" id="edit-note" placeholder="e.g. trap bar, close grip" value="${escapeHtml(ex.note || '')}" />
+      <label>Target weight, real kg</label>
+      <input type="text" inputmode="decimal" id="edit-target" placeholder="${suggested ?? '—'}" value="${escapeHtml(ex.targetKg ?? (percentOfTop(ex) == null && suggested == null ? noteRealTarget(ex.note) : null) ?? '')}" />
     </div>
-    <div class="form-group ${state.trackSbd === false ? 'hidden' : ''}">
-      <label>Lift for load calc (optional)</label>
-      <select id="edit-lift">
-        <option value="" ${!ex.lift ? 'selected' : ''}>None (accessory)</option>
-        <option value="squat" ${ex.lift === 'squat' ? 'selected' : ''}>Squat</option>
-        <option value="bench" ${ex.lift === 'bench' ? 'selected' : ''}>Bench</option>
-        <option value="deadlift" ${ex.lift === 'deadlift' ? 'selected' : ''}>Deadlift</option>
-      </select>
+    <div class="form-group note-field" id="edit-note-group">
+      <div class="note-field-head">
+        <label for="edit-note">Note (equipment, etc.)</label>
+        <button type="button" class="btn btn-secondary" id="edit-note-full" onclick="toggleNoteFullScreen()">Full screen</button>
+      </div>
+      <textarea id="edit-note" rows="2" placeholder="e.g. trap bar, close grip">${escapeHtml(ex.note || '')}</textarea>
     </div>
-    ${trackedLiftFormGroupHtml(ex.trackedId || null)}
-    <div class="form-group">
-      <label>Type</label>
-      <select id="edit-type">
-        <option value="percentage" ${ex.type === 'percentage' ? 'selected' : ''}>Percentage of 1RM</option>
-        <option value="rpe" ${ex.type === 'rpe' || !ex.type ? 'selected' : ''}>RPE (choose weight by feel)</option>
-        <option value="other" ${ex.type === 'other' ? 'selected' : ''}>Other</option>
-      </select>
-    </div>
-    <div class="form-group ${ex.type === 'percentage' ? '' : 'hidden'}" id="edit-percent-group">
-      <label>Percent (0–1, e.g. 0.75 for 75%)</label>
-      <input type="text" inputmode="decimal" id="edit-percent" value="${escapeHtml(ex.percent ?? '')}" />
-    </div>
+    <details class="form-more">
+      <summary>More</summary>
+      ${isNew ? '' : nameField}
+      <div class="form-group ${ex.lift ? 'hidden' : ''}" id="edit-e1rm-group">
+        <label>e1RM, real kg (this exercise, all weeks)</label>
+        <input type="text" inputmode="decimal" id="edit-e1rm" placeholder="—" value="${escapeHtml(e1rm ?? '')}" />
+      </div>
+      <div class="form-group ${percentOfTop(ex) != null || /back-?off/i.test(ex.name || '') ? '' : 'hidden'}" id="edit-top-group">
+        <label>% of top set</label>
+        <input type="text" inputmode="decimal" id="edit-top" placeholder="85" value="${escapeHtml(percentOfTop(ex) == null ? '' : Math.round(percentOfTop(ex) * 1000) / 10)}" />
+      </div>
+      <div class="form-group ${state.trackSbd === false ? 'hidden' : ''}">
+        <label>Lift for load calc (optional)</label>
+        <select id="edit-lift">
+          <option value="" ${!ex.lift ? 'selected' : ''}>None (accessory)</option>
+          <option value="squat" ${ex.lift === 'squat' ? 'selected' : ''}>Squat</option>
+          <option value="bench" ${ex.lift === 'bench' ? 'selected' : ''}>Bench</option>
+          <option value="deadlift" ${ex.lift === 'deadlift' ? 'selected' : ''}>Deadlift</option>
+        </select>
+      </div>
+      ${trackedLiftFormGroupHtml(ex.trackedId || null)}
+      <div class="form-group">
+        <label>Type</label>
+        <select id="edit-type">
+          <option value="percentage" ${ex.type === 'percentage' ? 'selected' : ''}>Percentage of 1RM</option>
+          <option value="rpe" ${ex.type === 'rpe' || !ex.type ? 'selected' : ''}>RPE (choose weight by feel)</option>
+          <option value="other" ${ex.type === 'other' ? 'selected' : ''}>Other</option>
+        </select>
+      </div>
+      <div class="form-group ${ex.type === 'percentage' ? '' : 'hidden'}" id="edit-percent-group">
+        <label>Percent (0–1, e.g. 0.75 for 75%)</label>
+        <input type="text" inputmode="decimal" id="edit-percent" value="${escapeHtml(ex.percent ?? '')}" />
+      </div>
+    </details>
   `;
 }
 
 // Shared by openEditModal/openAddModal - wires the cross-field show/hide behavior once
 // the form HTML above is in the DOM.
 function wireExerciseFormFieldListeners() {
+  document.getElementById('edit-note').addEventListener('input', growNote);
+  // The intensity decides the type and percentage under More, so they can't be left behind at their old value.
+  document.getElementById('edit-intensity').addEventListener('change', (e) => {
+    const percent = e.target.value.match(/(\d+(?:[.,]\d+)?)\s*%/);
+    if (!percent && !/RPE\s*\d/i.test(e.target.value)) return;
+    document.getElementById('edit-type').value = percent ? 'percentage' : 'rpe';
+    document.getElementById('edit-percent').value = percent ? Number(percent[1].replace(',', '.')) / 100 : '';
+    document.getElementById('edit-percent-group').classList.toggle('hidden', !percent);
+  });
   document.getElementById('edit-type').addEventListener('change', (e) => {
     document.getElementById('edit-percent-group').classList.toggle('hidden', e.target.value !== 'percentage');
   });
@@ -2882,9 +3089,39 @@ function wireExerciseFormFieldListeners() {
   });
   document.getElementById('edit-lift').addEventListener('change', (e) => {
     document.getElementById('edit-tracked-group').classList.toggle('hidden', !!e.target.value);
+    document.getElementById('edit-e1rm-group').classList.toggle('hidden', !!e.target.value);
     if (e.target.value) document.getElementById('edit-tracked-new-group').classList.add('hidden');
   });
 }
+
+// The note's field grows with its text, up to part of the screen. It can be dragged further.
+function growNote() {
+  const note = document.getElementById('edit-note');
+  if (note.scrollHeight > note.clientHeight) note.style.height = `${Math.min(note.scrollHeight + 2, window.innerHeight * 0.4)}px`;
+}
+
+// Full screen is the same field, only larger, so there's nothing to carry over. Back leaves it, as Done does.
+const isNoteFullScreen = () => !!document.querySelector('.note-field.is-full');
+function setNoteFullScreen(full) {
+  const group = document.getElementById('edit-note-group');
+  group.classList.toggle('is-full', full);
+  document.getElementById('edit-note-full').textContent = full ? 'Done' : 'Full screen';
+  fitNoteToScreen();
+  if (full) document.getElementById('edit-note').focus();
+  else growNote();
+}
+function toggleNoteFullScreen() {
+  const full = !isNoteFullScreen();
+  setNoteFullScreen(full);
+  if (full) pushHistoryEntry();
+  else consumeHistoryEntry();
+}
+// Stays above a phone's keyboard, which covers the page without making it smaller.
+function fitNoteToScreen() {
+  const group = document.getElementById('edit-note-group');
+  if (group) group.style.height = isNoteFullScreen() ? `${window.visualViewport?.height ?? window.innerHeight}px` : '';
+}
+window.visualViewport?.addEventListener('resize', fitNoteToScreen);
 
 function openEditModal(week, dayIdx, exIdx) {
   const exercises = getExercises(week, dayIdx);
@@ -2893,15 +3130,137 @@ function openEditModal(week, dayIdx, exIdx) {
 
   state.editing = { week, dayIdx, exIdx, mode: 'edit' };
 
-  document.getElementById('modal-title').textContent = 'Edit Exercise';
-  document.getElementById('modal-body').innerHTML = exerciseFormFieldsHtml(ex) + `
+  document.getElementById('modal-title').textContent = ex.name;
+  document.getElementById('modal-body').innerHTML = '<div id="edit-progression"></div>' + exerciseFormFieldsHtml(ex, suggestedWeight(exercises, exIdx)) + `
     <button class="btn btn-danger btn-block mt-4" onclick="deleteExercise()">Delete Exercise</button>
   `;
 
   wireExerciseFormFieldListeners();
+  // The weight it comes to shows in the target field, where a weight from the note gives way to it.
+  document.getElementById('edit-e1rm').addEventListener('input', (e) => {
+    const target = document.getElementById('edit-target');
+    const suggested = suggestedWeight(exercises, exIdx, parseFloat(e.target.value.replace(',', '.')) || null);
+    target.placeholder = suggested ?? '—';
+    if (suggested != null && ex.targetKg == null && Number(target.value) === noteRealTarget(ex.note)) target.value = '';
+  });
   if (ex.lift) document.getElementById('edit-tracked-group').classList.add('hidden');
 
   openModalOverlay();
+  showProgressionInForm(state.editing);
+}
+
+// ========== AN EXERCISE'S PROGRESSION ==========
+// Which progression the exercise follows, at the top of the form. Filled in once it's loaded; until then the form works
+// as it does without one.
+async function showProgressionInForm(editing) {
+  try {
+    const schemes = await window.Firebase.listSchemes(state.user.uid);
+    const workouts = await import('./workouts.js');
+    if (state.editing !== editing) return;
+    const { week, dayIdx, exIdx } = editing;
+    const found = workouts.progressionOf(state, PROGRAM, schemes, week, dayIdx, exIdx);
+    if (!found) return;
+    Object.assign(editing, { workouts, schemes, progression: found });
+    const groups = [['Armwrestling', 'armwrestling'], ['Other', 'accessory'], ['TSA originals', 'original']];
+    const option = (s) => `<option value="${escapeHtml(s.id)}" ${s.id === found.scheme.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`;
+    document.getElementById('edit-progression').innerHTML = `
+      <div class="form-group">
+        <label for="edit-scheme">Progression${found.locked ? ' (locked)' : ''}</label>
+        <select id="edit-scheme" ${found.locked ? 'disabled' : ''}>${groups.map(([title, category]) => `<optgroup label="${title}">${found.resolved.schemes.filter((s) => s.category === category && (!s.archived || s.id === found.scheme.id)).map(option).join('')}</optgroup>`).join('')}</select>
+        ${found.locked ? '<p class="note">To follow another progression, connect the exercise on the board.</p>' : ''}
+      </div>
+      ${IS_NATIVE ? '' : '<button class="btn btn-secondary btn-block board-entry" onclick="openOnBoard()">Open on the board</button>'}`;
+    const target = document.getElementById('edit-target');
+    if (!target.value && found.group.targetKg != null) target.value = found.group.targetKg;
+    if (found.group.kind === 'backoff') document.getElementById('edit-top-group').classList.remove('hidden');
+  } catch (e) {
+    console.warn('Could not load the progression', e);
+  }
+}
+
+function openOnBoard() {
+  const { id } = state.editing.progression.exercise;
+  closeModal();
+  goBoard(id);
+}
+
+// Saving the form of an exercise with a progression. Returns false if there's nothing to ask: then only the line changes.
+function saveWithProgression(line, old) {
+  const { workouts, progression, schemes, week, dayIdx, exIdx } = state.editing;
+  if (!progression || line.name !== old.name) return false;
+  const picked = document.getElementById('edit-scheme').value;
+  if (picked !== progression.scheme.id) {
+    reviewConnection(workouts.connectExercises(state, PROGRAM, schemes, [progression.exercise.id], picked), line);
+    return true;
+  }
+  if (!progression.editable || workouts.sameLineSets(line, old)) return false;
+  const keep = () => finishProgression(workouts.keepOwn(progression, state.links, line), withLine(line), 'Exercise updated');
+  // A target that only comes from the note or the progression is nothing the person changed.
+  const untouched = old.targetKg == null && [noteRealTarget(old.note), progression.group.targetKg].includes(line.targetKg);
+  if (progression.locked || workouts.sameLineSets({ ...line, ...(untouched ? { targetKg: null } : {}) }, old)) { keep(); return true; }
+
+  const { length } = progression.users;
+  const source = progression.place.source.split('-')[0];
+  askInModal('Where should this change?', `
+    <p><s>${escapeHtml(workouts.describeLine(old))}</s><br><strong>${escapeHtml(workouts.describeLine(line))}</strong></p>
+    <button id="keep-own" class="btn btn-secondary btn-block mt-4">Only this exercise, week ${week}</button>
+    <button id="change-progression" class="btn btn-primary btn-block mt-2">The progression${length === 1 ? '' : ` (${length} exercises)`}, week ${week}</button>
+    <p class="mt-2">${escapeHtml(progression.scheme.name)}${source === String(week) ? '' : `: week ${week} repeats week ${source}, so every week that does changes too`}</p>`);
+  document.getElementById('keep-own').onclick = keep;
+  document.getElementById('change-progression').onclick = () => {
+    const result = workouts.changeProgression(progression, state.links, line);
+    const profile = { ...state, links: result.links, customExercises: withLine(line) };
+    const own = [...schemes.filter((s) => !result.schemes.some((x) => x.id === s.id)), ...result.schemes];
+    const plan = workouts.planWorkouts(profile, PROGRAM, workouts.resolveProfile(profile, PROGRAM, own), { only: progression.users, sets: progression.place.source });
+    const others = plan.changes.length;
+    finishProgression(result, plan.data.customExercises, `Progression updated${others ? `, and ${others} more ${others === 1 ? 'workout' : 'workouts'}` : ''}${plan.kept.length ? `. ${plan.kept.length} already logged, left alone` : ''}`);
+  };
+  return true;
+
+  function withLine(changed) {
+    const day = getExercises(week, dayIdx).with(exIdx, changed);
+    return { ...state.customExercises, [`${week}-${dayIdx}`]: day };
+  }
+}
+
+// Another progression changes the exercise's other workouts too, so those are shown first.
+function reviewConnection(result, line) {
+  const { workouts, progression, schemes, week, dayIdx, exIdx } = state.editing;
+  // The note and the other fields of the form are kept; the sets come from the new progression.
+  const { sets, reps, intensity, type, percent, rpe, targetKg, percentOfTop: part } = getExercises(week, dayIdx)[exIdx];
+  const kept = { ...line, sets, reps, intensity, type, percent, rpe, targetKg: targetKg ?? null, ...(part === undefined ? {} : { percentOfTop: part }) };
+  const customExercises = { ...state.customExercises, [`${week}-${dayIdx}`]: getExercises(week, dayIdx).with(exIdx, kept) };
+  const profile = { ...state, links: result.links, customExercises };
+  const resolved = workouts.resolveProfile(profile, PROGRAM, [...schemes, ...result.schemes]);
+  const plan = workouts.planWorkouts(profile, PROGRAM, resolved, { only: [progression.exercise.id] });
+  askInModal('Change progression?', `
+    <p>${escapeHtml(progression.exercise.name)} will follow <strong>${escapeHtml(resolved.schemes.find((s) => s.id === (result.links[progression.exercise.id]?.schemeId ?? document.getElementById('edit-scheme').value)).name)}</strong>.</p>
+    <div class="workout-changes">
+      ${plan.changes.length ? workouts.changesHtml(plan.changes, resolved.exercises) : '<p>No workouts change.</p>'}
+      ${plan.kept.length ? `<h2>Already logged, so left alone</h2>${workouts.changesHtml(plan.kept, resolved.exercises)}` : ''}
+    </div>
+    <button id="confirm-progression" class="btn btn-primary btn-block mt-4">Change progression</button>`);
+  document.getElementById('confirm-progression').onclick = () => finishProgression(result, plan.data.customExercises, 'Progression changed', { logs: plan.data.logs, workoutsUndo: plan.undo });
+}
+
+// The second step of a form: a question in the same window. Closing it changes nothing.
+function askInModal(title, html) {
+  document.getElementById('modal-title').textContent = title;
+  document.getElementById('modal-body').innerHTML = html;
+  document.getElementById('modal-save').classList.add('hidden');
+}
+
+function finishProgression({ links, schemes }, customExercises, message, more = {}) {
+  flushPendingSave();
+  const data = { links, customExercises, ...more };
+  state.links = links;
+  state.customExercises = customExercises;
+  if (more.logs) state.logs = more.logs;
+  schemes.forEach((s) => window.Firebase.saveScheme(state.user.uid, s));
+  window.Firebase.saveProfileData(state.user.uid, state.profileId, data, { waitForServer: false });
+  closeModal();
+  render();
+  showToast(message);
 }
 
 function openAddModal(week, dayIdx) {
@@ -2917,6 +3276,7 @@ function openAddModal(week, dayIdx) {
 
 function openModalOverlay() {
   document.getElementById('modal-overlay').classList.remove('hidden');
+  if (document.getElementById('edit-note')) growNote();
   pushHistoryEntry();
 }
 
@@ -3006,6 +3366,7 @@ function saveModalExercise() {
 
   const name = document.getElementById('edit-name').value.trim();
   if (!name) {
+    document.querySelector('.form-more').open = true;
     showToast('Name is required');
     return;
   }
@@ -3033,6 +3394,7 @@ function saveModalExercise() {
   if (trackedSel === '__new__') {
     const newLabel = document.getElementById('edit-tracked-new-name').value.trim();
     if (!newLabel) {
+      document.querySelector('.form-more').open = true;
       showToast('Enter a name for the new tracked lift');
       return;
     }
@@ -3041,9 +3403,18 @@ function saveModalExercise() {
     trackedId = trackedSel;
   }
 
+  const decimal = (id) => parseFloat(document.getElementById(id).value.replace(',', '.'));
+  const target = decimal('edit-target');
+  const topPart = decimal('edit-top');
   const newEx = { name, sets, reps, intensity, note, type, lift, percent, rpe, trackedId };
+  const exercises = getExercises(week, dayIdx);
+  const old = mode === 'edit' ? exercises[exIdx] : {};
+  if (target > 0 || old.targetKg != null) newEx.targetKg = target > 0 ? target : null;
+  if (topPart > 0 || percentOfTop(old) != null) newEx.percentOfTop = topPart > 0 ? topPart / 100 : null;
 
-  let exercises = getExercises(week, dayIdx);
+  if (!lift) saveE1rm(name, decimal('edit-e1rm'), mode);
+  if (trackedSel === '__new__') saveState();
+  if (mode === 'edit' && saveWithProgression(newEx, old)) return;
 
   if (mode === 'edit') {
     exercises[exIdx] = newEx;
@@ -3055,6 +3426,16 @@ function saveModalExercise() {
   closeModal();
   render();
   showToast(mode === 'edit' ? 'Exercise updated' : 'Exercise added');
+}
+
+// Saved by itself, only when it changes. An empty field in the Add form says nothing about an exercise that already has one.
+function saveE1rm(name, value, mode) {
+  const key = exerciseName(name);
+  const kg = value > 0 ? value : null;
+  if ((state.e1rms[key] ?? null) === kg || (mode === 'add' && !kg)) return;
+  const { [key]: _, ...others } = state.e1rms;
+  state.e1rms = kg ? { ...others, [key]: kg } : others;
+  window.Firebase.saveProfileData(state.user.uid, state.profileId, { e1rms: state.e1rms }, { waitForServer: false });
 }
 
 function deleteExercise() {
@@ -3286,6 +3667,7 @@ async function loadUserProfileContext(uid) {
     state.view = 'home';
     state.viewHistory = [];
   }
+  if (!IS_NATIVE) reopenBoardAfterReload(uid);
 }
 
 // Startup shows the cached profile list immediately; this picks up changes made on other devices.
