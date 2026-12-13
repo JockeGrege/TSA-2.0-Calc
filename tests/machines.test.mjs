@@ -81,3 +81,15 @@ test('typed numbers', () => {
   assert.deepEqual(['14,5', ' 21.4 ', '', 'x', '-3', '1e9'].map(parseKg), [14.5, 21.4, null, null, null, null]);
   assert.deepEqual(['-0,0699', '7.69e-4', '−3', '1.2.3'].map(parseNumber), [-0.0699, 0.000769, -3, null]);
 });
+
+test('an extra plate goes on the stack, through the curve', () => {
+  const plated = (more) => stack({ plates: [0.25, 1.25, 2.5], ...more });
+  assert.equal(realWeight(plated(), 40, 1.25).kg, realWeight(plated(), 41.25).kg);
+  assert.equal(realWeight(plated({ fixed: [{ setting: 40, real: 30 }] }), 40, 1.25).kg, 30.8); // the correction stays, 0.8 more
+  assert.equal(realWeight({ ...plated(), kind: 'direct' }, 40, 1.25).kg, 41.25);
+  // A target uses one only when that comes clearly closer.
+  assert.deepEqual(settingFor(plated(), 29.5), { setting: 40, plate: 1.25, kg: 29.4, estimate: false, limit: null });
+  assert.equal(settingFor(plated(), 28.5).plate, undefined);
+  assert.deepEqual([settingFor(plated(), 60).setting, settingFor(plated(), 60).plate, settingFor(plated(), 60).limit], [47.5, 2.5, 'heaviest']);
+  assert.equal(settingFor(stack({ plates: undefined }), 29.5).plate, undefined);
+});

@@ -1,7 +1,8 @@
 // What a machine's number means in real weight, and back. Pure functions, like library.js.
-// machine: { id, name, note, kind, settings, readings, coefficients, fixed, thumb, picture }
+// machine: { id, name, note, kind, settings, plates, readings, coefficients, fixed, thumb, picture }
 //   kind: 'measured' (a curve through readings) or 'direct' (1:1, the machine's number is the real weight).
 //   settings: the weights that can be set, ascending. May be empty for 'direct'.
+//   plates: the small plates there are to put on the stack. They go through the cable, so 40 + 1.25 counts as 41.25 on the curve.
 //   readings: [{ setting, real }], measured by the person. Half-filled ones have a null.
 //   coefficients: null to calculate them from the readings, or [a, b, c, d] the person typed, for a·s³ + b·s² + c·s + d.
 //   fixed: [{ setting, real }], real weights the person corrected by hand. These go before the curve.
@@ -9,7 +10,9 @@
 
 const DEGREE = 3;
 const MAX_KG = 1000;
-export const newMachine = (id) => ({ id, name: '', note: '', kind: 'measured', settings: [], readings: [], coefficients: null, fixed: [], thumb: null, picture: null });
+export const PLATES = [0.25, 0.5, 1, 1.25, 1.5, 2, 2.5, 5];
+const WORTH_A_PLATE = 0.25; // a plate has to bring the weight at least this much closer to the target
+export const newMachine = (id) => ({ id, name: '', note: '', kind: 'measured', settings: [], plates: [], readings: [], coefficients: null, fixed: [], thumb: null, picture: null });
 
 const tenth = (kg) => Math.round(kg * 10) / 10;
 const ascending = (a, b) => a - b;
@@ -96,27 +99,39 @@ function onCurve(coefficients, [low, high], setting) {
 }
 
 // What a setting really weighs: { kg, estimate, corrected }, or null if the machine isn't measured yet. estimate: it's outside
-// the readings.
-export function realWeight(machine, setting) {
-  if (machine.kind === 'direct') return { kg: setting, estimate: false, corrected: false };
+// the readings. plate: what's added on the stack.
+export function realWeight(machine, setting, plate = 0) {
+  const total = setting + plate;
+  if (machine.kind === 'direct') return { kg: Math.round(total * 1000) / 1000, estimate: false, corrected: false };
   const own = machine.fixed.find((f) => f.setting === setting);
-  if (own) return { kg: own.real, estimate: false, corrected: true };
+  if (own && !plate) return { kg: own.real, estimate: false, corrected: true };
   const coefficients = coefficientsOf(machine);
   if (!coefficients) return null;
   const range = measuredRange(machine);
-  return { kg: Math.max(0, tenth(onCurve(coefficients, range, setting))), estimate: setting < range[0] || setting > range[1], corrected: false };
+  const weigh = (s) => onCurve(coefficients, range, s);
+  // On a corrected weight, a plate adds what it adds on the curve.
+  const kg = own ? own.real + weigh(total) - weigh(setting) : weigh(total);
+  return { kg: Math.max(0, tenth(kg)), estimate: total < range[0] || total > range[1], corrected: !!own };
 }
 
-// The setting closest to a real weight: { setting, kg, estimate, limit }, or null. limit: 'heaviest' or 'lightest' if the machine
+// The setting closest to a real weight: { setting, plate, kg, estimate, limit }, or null. plate: one to add, if that comes clearly
+// closer. limit: 'heaviest' or 'lightest' if the machine
 // doesn't go as far as that weight.
 export function settingFor(machine, real) {
   if (machine.kind === 'direct' && !machine.settings.length) return { setting: real, kg: real, estimate: false, limit: null };
-  const options = machine.settings.map((setting) => ({ setting, ...realWeight(machine, setting) })).filter((o) => o.kg != null);
-  if (!options.length) return null;
-  const { setting, kg, estimate } = options.reduce((best, o) => (Math.abs(o.kg - real) < Math.abs(best.kg - real) ? o : best));
+  const withPlate = (plate) => machine.settings.map((setting) => ({ setting, plate, ...realWeight(machine, setting, plate) })).filter((o) => o.kg != null);
+  const bare = withPlate(0);
+  if (!bare.length) return null;
+  const off = (o) => Math.abs(o.kg - real);
+  const closest = (list) => list.reduce((best, o) => (off(o) < off(best) ? o : best));
+  const plated = (machine.plates ?? []).flatMap(withPlate);
+  const options = [...bare, ...plated];
+  const plain = closest(bare);
+  const best = closest(options);
+  const { setting, plate, kg, estimate } = off(plain) - off(best) >= WORTH_A_PLATE - 1e-9 ? best : plain;
   const weights = options.map((o) => o.kg);
   const limit = real > Math.max(...weights) ? 'heaviest' : real < Math.min(...weights) ? 'lightest' : null;
-  return { setting, kg, estimate, limit };
+  return { setting, ...(plate ? { plate } : {}), kg, estimate, limit };
 }
 
 // How far the curve is from each reading, in the order of machine.readings. null for a half-filled one.

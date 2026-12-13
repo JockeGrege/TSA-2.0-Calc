@@ -1,6 +1,6 @@
 // The Machines page: a list, and the editor of one machine with its conversion to real weight. app.js opens it as two of its
 // views, 'machines' and 'machine', on the phone and the website.
-import { coefficientsOf, evenSettings, measuredRange, misses, newMachine, parseKg, parseNumber, parseSettings, realWeight, wrongWay } from './machines.js';
+import { coefficientsOf, evenSettings, measuredRange, misses, newMachine, PLATES, parseKg, parseNumber, parseSettings, realWeight, wrongWay } from './machines.js';
 import { escapeHtml as esc } from './library.js';
 
 const SAVE_DELAY_MS = 500;
@@ -154,6 +154,9 @@ function edit(id) {
         ${[['from', 'From, kg'], ['to', 'To, kg'], ['step', 'Kg between']].map(([name, label]) => `<label>${label}<input data-even="${name}" inputmode="decimal" autocomplete="off" /></label>`).join('')}
         <button class="btn btn-secondary" data-do="even" disabled>Add</button>
         <p class="note">If the steps change along the way, add one series for each.</p></div></details></div>
+    <div class="form-group" role="group" aria-label="Extra plates, kg"><label>Extra plates, kg</label>
+      <div class="plate-chips">${PLATES.map((kg) => `<button class="choice-btn ${machine.plates.includes(kg) ? 'active' : ''}" data-plate="${kg}" aria-pressed="${machine.plates.includes(kg)}">${kg}</button>`).join('')}</div>
+      <p class="note">The small plates you can put on top of the stack. Then you can log them, and a target uses one when that comes closer.</p></div>
     <div id="machine-measured">
       <h2>Readings</h2>
       <p class="note">Set the machine to a weight and measure what it really is. Four are enough; include the lightest and the heaviest you use.</p>
@@ -388,6 +391,16 @@ function onChange(e) {
 }
 
 function onClick(e) {
+  const plate = e.target.closest('[data-plate]');
+  if (plate) {
+    const kg = Number(plate.dataset.plate);
+    const on = !machine.plates.includes(kg);
+    machine.plates = PLATES.filter((p) => (p === kg ? on : machine.plates.includes(p)));
+    plate.classList.toggle('active', on);
+    plate.setAttribute('aria-pressed', on);
+    changed();
+    return;
+  }
   const { kind } = e.target.dataset;
   if (kind && kind !== machine.kind) { machine.kind = kind; changed(); }
   const action = e.target.closest('[data-do]')?.dataset.do;

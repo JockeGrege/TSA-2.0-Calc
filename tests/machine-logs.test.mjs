@@ -81,3 +81,16 @@ test('a decimal comma', async () => {
   assert.equal(app.saveLog(1, 0, 0, 'weightUsed', '47,5'), '47.5');
   assert.equal(app.saveLog(1, 0, 0, 'rpe', '7,5'), '7.5');
 });
+
+test('plates on top: logged apart, counted in the real weight', async () => {
+  const { app, state } = await start({ machines: [{ ...STC, plates: [1.25, 2.5] }, TABLE] });
+  app.saveLog(1, 0, 0, 'weightUsed', '40');
+  state.logs['1-0-0'].plates = [1.25];
+  app.saveLog(1, 0, 0, 'weightUsed', '40');
+  assert.deepEqual(plain(state.logs['1-0-0']), { weightUsed: '40', machine: 'stc', plates: [1.25], realKg: 29.4 });
+  assert.equal(text(app, state.logs['1-0-0']), '40 + 1.25 kg on STC &lt;b&gt; = 29.4 kg real Change plates');
+  assert.equal(app.loggedWeightHtml(state.logs['1-0-0']), '40 + 1.25 (29.4 real)');
+  assert.match(text(app, { weightUsed: '41.25', machine: 'stc', realKg: 29.4 }), /Did you mean:40 \+ 1.25 kg \(29.4 real\)40 kg \(28.6 real\)47.5 kg/);
+  app.saveLog(1, 0, 0, 'weightUsed', '');
+  assert.equal(state.logs['1-0-0'].plates, undefined);
+});

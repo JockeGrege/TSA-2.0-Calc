@@ -118,8 +118,8 @@ const state = {
   machines: {}, // exercise name -> id of the machine it's done on
   machineList: null, // the account's machines (see machines.js), or null until they're loaded
   machinesUnsubscribe: null,
-  // "week-dayIdx-exIdx" -> { weightUsed, repsDone, rpe }. On a machine also { machine, realKg }: its id, and what weightUsed, the
-  // machine's number, was in real weight then.
+  // "week-dayIdx-exIdx" -> { weightUsed, repsDone, rpe }. On a machine also { machine, realKg, plates }: its id, what weightUsed, the
+  // machine's number, was in real weight then, and the plates on top of it, such as [1.25]. realKg includes them.
   logs: {},
   editing: null, // { week, dayIdx, exIdx } or 'add'
 
@@ -1963,7 +1963,7 @@ function machineWeightHtml(machine, real) {
   const found = machineMath?.settingFor(machine, real);
   if (!found) return null;
   const inReal = machine.kind === 'direct' ? '' : ` (${found.estimate ? '~' : ''}${found.kg} kg real)`;
-  return `<strong>${found.setting}</strong> kg${inReal}${found.limit ? `, its ${found.limit}. Target ${escapeHtml(real)} kg real` : ''}`;
+  return `<strong>${found.setting}${found.plate ? ` + ${found.plate}` : ''}</strong> kg${inReal}${found.limit ? `, its ${found.limit}. Target ${escapeHtml(real)} kg real` : ''}`;
 }
 
 function chooseMachine(name, id) {
@@ -3104,8 +3104,8 @@ function saveLog(week, dayIdx, exIdx, field, value) {
   const key = getLogKey(week, dayIdx, exIdx);
   if (!state.logs[key]) state.logs[key] = {};
   if (field === 'weightUsed') {
-    const { machine: _, realKg: __, ...others } = state.logs[key];
-    state.logs[key] = { ...others, ...weightOnMachine(getExercises(week, dayIdx)[exIdx], sanitized) };
+    const { machine: _, realKg: __, plates, ...others } = state.logs[key];
+    state.logs[key] = { ...others, ...weightOnMachine(getExercises(week, dayIdx)[exIdx], sanitized, plates) };
   } else {
     state.logs[key][field] = sanitized;
   }
@@ -3114,24 +3114,30 @@ function saveLog(week, dayIdx, exIdx, field, value) {
 }
 
 // What a log keeps of a weight: with a machine, its number counts as that machine's.
-function weightOnMachine(ex, weightUsed) {
+const platesOf = (log) => (Array.isArray(log.plates) ? log.plates : []);
+const plateSum = (plates) => plates.reduce((sum, kg) => sum + Number(kg), 0);
+const realOnMachine = (machine, log) => machineMath.realWeight(machine, Number(log.weightUsed), plateSum(platesOf(log)));
+const withPlates = (log) => escapeHtml([log.weightUsed, ...platesOf(log)].join(' + '));
+
+function weightOnMachine(ex, weightUsed, plates = []) {
   const id = ex.lift ? null : state.machines[exerciseName(ex.name)];
   const machine = machineById(id);
   if (!weightUsed || !id || (state.machineList && !machine)) return { weightUsed };
-  const real = machine && machineMath.realWeight(machine, Number(weightUsed));
-  return { weightUsed, machine: id, ...(real ? { realKg: real.kg } : {}) };
+  const log = { weightUsed, machine: id, ...(plates.length ? { plates } : {}) };
+  const real = machine && realOnMachine(machine, log);
+  return { ...log, ...(real ? { realKg: real.kg } : {}) };
 }
 
 // The real weight of a log, for the charts and e1RM. null if its machine wasn't measured then and still isn't.
 function loggedRealKg(log) {
   if (!log.machine) return log.weightUsed;
   const machine = machineById(log.machine);
-  return log.realKg ?? (machine && machineMath.realWeight(machine, Number(log.weightUsed))?.kg) ?? null;
+  return log.realKg ?? (machine && realOnMachine(machine, log)?.kg) ?? null;
 }
 
 function loggedWeightHtml(log) {
   const real = log.machine ? loggedRealKg(log) : null;
-  return escapeHtml(log.weightUsed || '—') + (real != null && Number(real) !== Number(log.weightUsed) ? ` (${escapeHtml(real)} real)` : '');
+  return (log.weightUsed ? withPlates(log) : '—') + (real != null && Number(real) !== Number(log.weightUsed) ? ` (${escapeHtml(real)} real)` : '');
 }
 
 // Below the log's fields: "40 kg on STC Cable machine = 28.6 kg real".
@@ -3144,22 +3150,66 @@ function loggedMachineHtml(week, dayIdx, exIdx, log) {
     return now?.kind !== 'measured' ? '' : `${weight} counts as real kg. <button onclick="loggedOnMachine(${week},${dayIdx},${exIdx})">It was on ${escapeHtml(machineName(now))}</button>`;
   }
   const machine = machineById(log.machine);
-  if (machine?.kind === 'direct') return '';
+  if (machine?.kind === 'direct' && !(machine.settings.length && machine.plates?.length)) return '';
   const name = machine ? escapeHtml(machineName(machine)) : 'the machine';
   const real = loggedRealKg(log);
   if (real == null) return machine ? `${name} isn't measured yet, so the real weight is unknown.` : '';
-  const about = machine && machineMath.realWeight(machine, Number(log.weightUsed))?.estimate ? 'about ' : '';
-  const line = `${weight} kg on ${name} = <strong>${about}${escapeHtml(real)} kg real</strong>`;
+  const about = machine && realOnMachine(machine, log)?.estimate ? 'about ' : '';
+  const line = `${withPlates(log)} kg on ${name} = <strong>${about}${escapeHtml(real)} kg real</strong>`;
   const settings = machine?.settings ?? [];
-  if (!settings.length || settings.includes(Number(log.weightUsed))) return line;
+  const typed = Number(log.weightUsed);
+  if (!settings.length || settings.includes(typed)) return line + plateChipsHtml(week, dayIdx, exIdx, log, machine);
   // Not a weight it has: the nearest one below and above, to tap.
-  const near = [settings.filter((s) => s < Number(log.weightUsed)).at(-1), settings.find((s) => s > Number(log.weightUsed))].filter((s) => s != null);
+  const near = [settings.filter((s) => s < typed).at(-1), settings.find((s) => s > typed)].filter((s) => s != null).map((s) => [s]);
+  // "41.25" is also 40 with a plate of 1.25.
+  const plate = machine.plates?.find((p) => settings.includes(typed - p));
+  if (plate) near.unshift([typed - plate, plate]);
   // Without preventDefault the field loses focus first, which redraws this line, and the tap would miss.
-  const options = near.map((s) => `<button class="log-option" onmousedown="event.preventDefault()" onclick="useLoggedWeight(${week},${dayIdx},${exIdx},${Number(s)})"><strong>${Number(s)} kg</strong> (${escapeHtml(machineMath.realWeight(machine, s).kg)} real)</button>`);
+  const options = near.map(([s, p = 0]) => `<button class="log-option" onmousedown="event.preventDefault()" onclick="useLoggedWeight(${week},${dayIdx},${exIdx},${Number(s)},${Number(p)})"><strong>${Number(s)}${p ? ` + ${Number(p)}` : ''} kg</strong> (${escapeHtml(machineMath.realWeight(machine, s, p).kg)} real)</button>`);
   return `${line}. ${weight} isn't one of its weights. Did you mean:<div class="log-options">${options.join('')}</div>`;
 }
 
-function useLoggedWeight(week, dayIdx, exIdx, weight) {
+let platesOpen = null; // the log whose plates are shown to choose from
+
+// "+ Plate", which opens the plates the machine has. Each can be on or off.
+function plateChipsHtml(week, dayIdx, exIdx, log, machine) {
+  if (!machine) return ''; // deleted, or a coach's view
+  const on = platesOf(log);
+  const plates = [...new Set([...(machine.plates ?? []), ...on])].map(Number).sort((a, b) => a - b);
+  if (state.readOnly || !plates.length || machine !== machineOf(getExercises(week, dayIdx)[exIdx])) return '';
+  const at = `${week},${dayIdx},${exIdx}`;
+  const keep = 'onmousedown="event.preventDefault()"'; // as with the options for a weight
+  if (platesOpen !== getLogKey(week, dayIdx, exIdx)) return ` <button ${keep} onclick="openPlates(${at})">${on.length ? 'Change plates' : '+ Plate'}</button>`;
+  return `<div class="plate-chips">${plates.map((kg) => `<button class="choice-btn ${on.includes(kg) ? 'active' : ''}" aria-pressed="${on.includes(kg)}" ${keep} onclick="togglePlate(${at},${kg})">+${kg}</button>`).join('')}</div>`;
+}
+
+function openPlates(week, dayIdx, exIdx) {
+  const before = platesOpen;
+  platesOpen = getLogKey(week, dayIdx, exIdx);
+  saveTypedWeight(week, dayIdx, exIdx);
+  const other = before && document.getElementById(`log-machine-${before}`);
+  if (other && before !== platesOpen) showLoggedMachine(...before.split('-').map(Number));
+}
+
+// The buttons leave the field focused, so what's typed may not be saved yet.
+function saveTypedWeight(week, dayIdx, exIdx) {
+  const input = document.getElementById(`log-machine-${getLogKey(week, dayIdx, exIdx)}`).previousElementSibling.querySelector('input');
+  if (input.value !== (state.logs[getLogKey(week, dayIdx, exIdx)]?.weightUsed ?? '')) input.value = saveLog(week, dayIdx, exIdx, 'weightUsed', input.value);
+  showLoggedMachine(week, dayIdx, exIdx);
+}
+
+function togglePlate(week, dayIdx, exIdx, kg) {
+  saveTypedWeight(week, dayIdx, exIdx);
+  const log = state.logs[getLogKey(week, dayIdx, exIdx)];
+  const on = platesOf(log);
+  log.plates = on.includes(kg) ? on.filter((p) => p !== kg) : [...on, kg].sort((a, b) => a - b);
+  saveLog(week, dayIdx, exIdx, 'weightUsed', log.weightUsed); // works out the real weight again
+  showLoggedMachine(week, dayIdx, exIdx);
+}
+
+function useLoggedWeight(week, dayIdx, exIdx, weight, plate = 0) {
+  const log = state.logs[getLogKey(week, dayIdx, exIdx)];
+  if (plate) state.logs[getLogKey(week, dayIdx, exIdx)] = { ...log, plates: [plate] };
   const row = document.getElementById(`log-machine-${getLogKey(week, dayIdx, exIdx)}`).previousElementSibling;
   row.querySelector('input').value = saveLog(week, dayIdx, exIdx, 'weightUsed', String(weight));
   showLoggedMachine(week, dayIdx, exIdx);
@@ -3168,7 +3218,7 @@ function useLoggedWeight(week, dayIdx, exIdx, weight) {
 // typed: what's in the field before it's saved.
 function showLoggedMachine(week, dayIdx, exIdx, typed) {
   const key = getLogKey(week, dayIdx, exIdx);
-  const log = typed === undefined ? state.logs[key] || {} : weightOnMachine(getExercises(week, dayIdx)[exIdx], sanitizeNonNegativeDecimal(typed));
+  const log = typed === undefined ? state.logs[key] || {} : weightOnMachine(getExercises(week, dayIdx)[exIdx], sanitizeNonNegativeDecimal(typed), platesOf(state.logs[key] || {}));
   document.getElementById(`log-machine-${key}`).innerHTML = loggedMachineHtml(week, dayIdx, exIdx, log);
 }
 

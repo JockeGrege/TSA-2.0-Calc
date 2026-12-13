@@ -1223,7 +1223,9 @@ input.rpe-red {
 .log-machine:empty { display: none; }
 .log-machine strong { color: var(--text); }
 .log-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.log-machine button:not(.log-option) { padding: 4px 0; border: 0; background: none; color: var(--accent); font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
+.plate-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.plate-chips .choice-btn { flex: none; min-width: 56px; }
+.log-machine button:not(.log-option, .choice-btn) { padding: 4px 0; border: 0; background: none; color: var(--accent); font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
 
 .log-option { flex: 1; padding: 12px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-input); color: var(--text-muted); font: inherit; white-space: nowrap; cursor: pointer; }
 
