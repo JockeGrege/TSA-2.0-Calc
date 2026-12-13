@@ -17,7 +17,8 @@ let timer = null;     // a change waiting to be saved
 
 // Draws a page into main, unless it's there already: app.js draws again on every sync.
 // options: { uid, machines(), save(machine), remove(id), toast(text, ms, action), open(id), askToDelete(name, yes),
-//   savePicture(id, picture), openPicture(machine), photoUsed(), isNative }
+//   savePicture(id, picture), openPicture(machine), photoUsed(), isNative,
+//   pictureToJpeg(file) }, which gives a data URL, for pictures the browser can't read. null where there is no such thing.
 // machines() gives null until they're loaded. askToDelete leaves the editor after yes().
 export function show(main, view, id, options) {
   const key = `${options.uid} ${view} ${id ?? ''}`;
@@ -71,9 +72,14 @@ const LARGE_MAX = 60 * 1024;
 // A photo of several MB as { thumb, picture }: about 4 kB and at most 60 kB. Throws if it can't be read.
 async function shrink(file) {
   const photo = new Image();
-  photo.src = URL.createObjectURL(file);
+  const address = URL.createObjectURL(file);
+  photo.src = address;
   try {
-    await photo.decode();
+    await photo.decode().catch(async (e) => {
+      if (!app.pictureToJpeg) throw e;
+      photo.src = await app.pictureToJpeg(file);
+      await photo.decode();
+    });
     const draw = (w, h, crop, quality) => {
       const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(w), height: Math.round(h) });
       const context = canvas.getContext('2d');
@@ -94,7 +100,7 @@ async function shrink(file) {
     }
     return { thumb, picture };
   } finally {
-    URL.revokeObjectURL(photo.src);
+    URL.revokeObjectURL(address);
   }
 }
 
@@ -120,7 +126,8 @@ async function usePicture(input) {
     made = await shrink(file);
   } catch (e) {
     console.warn('Could not read the picture', e);
-    app.toast("Couldn't read that picture. Try another one.", 4000);
+    const heic = /hei[cf]/i.test(`${file.type} ${file.name}`);
+    app.toast(heic && !app.pictureToJpeg ? "This browser can't read HEIC photos. Add it in the Android app, or choose a JPG." : "Couldn't read that picture. Try another one.", 5000);
     return;
   } finally {
     input.value = ''; // so the same one can be chosen again

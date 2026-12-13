@@ -2069,10 +2069,23 @@ async function renderMachines() {
     openPicture,
     photoUsed: deleteCameraFiles,
     isNative: IS_NATIVE,
+    pictureToJpeg: IS_NATIVE ? pictureToJpeg : null,
     toast: showToast,
     open: (id) => { state.machineId = id; navigateTo('machine'); },
     askToDelete: askToDeleteMachine
   });
+}
+
+// The phone's photos are often HEIC, which only Android itself can read (PictureConverterPlugin.java).
+async function pictureToJpeg(file) {
+  const address = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+  const { data } = await nativePlugins().PictureConverter.toJpeg({ data: address.slice(address.indexOf(',') + 1) });
+  return `data:image/jpeg;base64,${data}`;
 }
 
 // The Android app's camera leaves the full-size photo in a folder of the app's own. Only the small copies are needed.
@@ -4178,7 +4191,8 @@ let nativePluginCache = null;
 function nativePlugins() {
   nativePluginCache ??= {
     Filesystem: window.Capacitor.registerPlugin('Filesystem'),
-    Share: window.Capacitor.registerPlugin('Share')
+    Share: window.Capacitor.registerPlugin('Share'),
+    PictureConverter: window.Capacitor.registerPlugin('PictureConverter')
   };
   return nativePluginCache;
 }
