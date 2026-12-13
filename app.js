@@ -1261,7 +1261,7 @@ function renderDay() {
           <div class="meta-item"><strong>${escapeHtml(ex.sets || '—')}</strong> sets</div>
           <div class="meta-item"><strong>${escapeHtml(ex.reps || '—')}</strong> reps</div>
           ${ex.intensity ? `<div class="meta-item">${escapeHtml(ex.intensity)}</div>` : ''}
-          ${targetHtml(exercises, exIdx, week, dayIdx)}
+          ${targetHtml(exercises, exIdx)}
           ${load != null ? `<div class="load-badge has-plate-toggle" onclick="togglePlateBreakdown('main-${logKey}')">${load}${renderPlateToggleButton(`main-${logKey}`)}</div>` : ''}
           ${ex.type === 'rpe' && ex.rpe ? `<div class="load-badge rpe-badge ${rpeColorClass(ex.rpe)}">@RPE ${escapeHtml(ex.rpe)}</div>` : ''}
         </div>
@@ -2928,24 +2928,31 @@ function percentOfTop(ex) {
   return m ? Number(m[1]) / 100 : null;
 }
 
-// The target on a workout card. A back-off's share is worked out from what was logged for the top set that day, or else
-// from its target.
-function targetHtml(exercises, exIdx, week, dayIdx) {
+// What a back-off's share of the top set comes to, from that top set's target. Always real weight, never what was logged:
+// that can be a machine's stack.
+function weightFromTop(exercises, exIdx) {
   const ex = exercises[exIdx];
-  const own = ex.targetKg != null ? `<div class="meta-item"><strong>${escapeHtml(ex.targetKg)}</strong> kg target</div>` : '';
   const part = percentOfTop(ex);
-  if (part == null) return own;
+  if (part == null) return null;
   const base = (name) => name.replace(/\s+-\s+(top set|back-?off)$/i, '');
-  const topIdx = exercises.findLastIndex((e, i) => i < exIdx && base(e.name) === base(ex.name) && percentOfTop(e) == null);
-  const logged = topIdx < 0 ? 0 : Number(state.logs[getLogKey(week, dayIdx, topIdx)]?.weightUsed);
-  const from = logged || (own ? 0 : exercises[topIdx]?.targetKg);
-  const text = `${Math.round(part * 1000) / 10}% of top set`;
-  return `${own}<div class="meta-item">${from ? `<strong>${mround(from * part, 0.5)}</strong> kg, ${text}` : text}</div>`;
+  const top = exercises.findLast((e, i) => i < exIdx && base(e.name) === base(ex.name) && percentOfTop(e) == null);
+  const target = top && (top.targetKg ?? noteRealTarget(top.note));
+  return target ? mround(target * part, 0.5) : null;
+}
+
+// The target on a workout card, in real kg. A target of its own comes before a back-off's share of the top set.
+function targetHtml(exercises, exIdx) {
+  const ex = exercises[exIdx];
+  const part = percentOfTop(ex);
+  const kg = ex.targetKg ?? weightFromTop(exercises, exIdx);
+  const share = part == null ? '' : `${Math.round(part * 1000) / 10}% of top set`;
+  if (kg == null) return share && `<div class="meta-item">${share}</div>`;
+  return `<div class="meta-item"><strong>${escapeHtml(kg)}</strong> kg real${share ? `, ${share}` : ' target'}</div>`;
 }
 
 // Shared by openEditModal/openAddModal - `ex` supplies field values (an existing
 // exercise for Edit, a plain object of defaults for Add).
-function exerciseFormFieldsHtml(ex) {
+function exerciseFormFieldsHtml(ex, fromTop = null) {
   return `
     <div class="form-group">
       <label>Name</label>
@@ -2968,7 +2975,7 @@ function exerciseFormFieldsHtml(ex) {
     <div class="form-row">
       <div class="form-group">
         <label>Target weight, real kg</label>
-        <input type="text" inputmode="decimal" id="edit-target" placeholder="—" value="${escapeHtml(ex.targetKg ?? noteRealTarget(ex.note) ?? '')}" />
+        <input type="text" inputmode="decimal" id="edit-target" placeholder="${fromTop ?? '—'}" value="${escapeHtml(ex.targetKg ?? (percentOfTop(ex) == null ? noteRealTarget(ex.note) : null) ?? '')}" />
       </div>
       <div class="form-group ${percentOfTop(ex) != null || /back-?off/i.test(ex.name || '') ? '' : 'hidden'}" id="edit-top-group">
         <label>% of top set</label>
@@ -3027,7 +3034,7 @@ function openEditModal(week, dayIdx, exIdx) {
   state.editing = { week, dayIdx, exIdx, mode: 'edit' };
 
   document.getElementById('modal-title').textContent = 'Edit Exercise';
-  document.getElementById('modal-body').innerHTML = '<div id="edit-progression"></div>' + exerciseFormFieldsHtml(ex) + `
+  document.getElementById('modal-body').innerHTML = '<div id="edit-progression"></div>' + exerciseFormFieldsHtml(ex, weightFromTop(exercises, exIdx)) + `
     <button class="btn btn-danger btn-block mt-4" onclick="deleteExercise()">Delete Exercise</button>
   `;
 
