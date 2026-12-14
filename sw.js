@@ -12,6 +12,7 @@ const APP_SHELL = [
   './library.js',
   './workouts.js',
   './machines.js',
+  './transfer.js',
   './machine-editor.js',
   './manifest.json',
   './program_data.json',

@@ -414,6 +414,20 @@ async function saveBoardColors(uid, boardColors) {
   applyLocally(setDoc(userDocRef(uid), { boardColors }, { mergeFields: ["boardColors"] }), "the board's colours");
 }
 
+// Everything the account's profiles can refer to, for an export: { schemes, machines (pictures included), exercises, colors }.
+// An empty list on the device isn't trusted here: it may not have been loaded yet.
+async function loadLibrary(uid) {
+  const read = async (name) => (await readDocs(collection(db, "users", uid, name), { allowEmpty: false })).docs.map((d) => ({ ...d.data(), id: d.id }));
+  const [schemes, equipment, exercises, colors] = await Promise.all([read("schemes"), read("equipment"), read("exercises"), loadBoardColors(uid)]);
+  const pictures = new Map(equipment.filter((d) => d.pictureOf).map((d) => [d.pictureOf, d.picture]));
+  return {
+    schemes,
+    machines: equipment.filter((d) => !d.pictureOf).map((m) => ({ ...m, picture: pictures.get(m.id) ?? null })),
+    exercises: Object.fromEntries(exercises.map(({ id, ...details }) => [id, details])),
+    colors
+  };
+}
+
 // ---------- Link sharing ----------
 // A shared profile has a read-only copy at shares/{code}, where code is the random part of its link. The profile's own
 // shareCode says which code is current; firestore.rules refuses every other one. Each time sharing is turned on it
@@ -560,6 +574,7 @@ window.Firebase = {
   saveExerciseDetails,
   loadBoardColors,
   saveBoardColors,
+  loadLibrary,
   createFirstProfileIfNeeded
 };
 

@@ -10,7 +10,7 @@ Mobile-first tracker for the TSA Intermediate 2.0 program. See `README.md` for f
 - Vanilla JS, no framework, no bundler. GitHub Pages serves the repo root from `main`, so **merging to `main` is a production deploy**.
 - `scripts/build-www.mjs` builds `www/` for the Android app (Capacitor, `com.anvilstrength.app`).
 - Checks: `npm test` (app), `npm run test:rules` (Firestore rules), `npm run dev` (test copy with emulators on port 8090).
-- `app.js`: global `state`, `render()` builds HTML strings. `firebase-init.js`: all Firebase access, exposed as `window.Firebase`. `sets.js`: the rules for logged sets (plain script, loaded before `app.js`). `library.js`: exercises, progression schemes and links worked out from a program (pure functions). `workouts.js`: carries progressions over to a profile's workouts and back (pure functions), used by the board and the exercise form. `machines.js`: what a machine's number is in real weight (pure functions). `machine-editor.js`: the Machines pages, loaded when opened, also in the app. `PictureConverterPlugin.java` (Android): HEIC photos to JPEG. `board.js` + `scheme-editor.js` + `board.css`: the board and its progression editor, loaded when opened.
+- `app.js`: global `state`, `render()` builds HTML strings. `firebase-init.js`: all Firebase access, exposed as `window.Firebase`. `sets.js`: the rules for logged sets (plain script, loaded before `app.js`). `library.js`: exercises, progression schemes and links worked out from a program (pure functions). `workouts.js`: carries progressions over to a profile's workouts and back (pure functions), used by the board and the exercise form. `machines.js`: what a machine's number is in real weight (pure functions). `machine-editor.js`: the Machines pages, loaded when opened, also in the app. `transfer.js`: what an exported profile's file holds (pure functions). `PictureConverterPlugin.java` (Android): HEIC photos to JPEG. `board.js` + `scheme-editor.js` + `board.css`: the board and its progression editor, loaded when opened.
 
 ## Hard rules
 - The repo is public and `docs/` is gitignored on purpose. Never commit anything from `docs/`, and don't describe unreleased security problems in commits, branches, PRs or this file.
@@ -20,6 +20,7 @@ Mobile-first tracker for the TSA Intermediate 2.0 program. See `README.md` for f
 - The Firebase SDK version appears in `firebase-init.js`, `sw.js` and `scripts/build-www.mjs`; change all three together.
 - Never make startup or a user action wait for the network (see "Offline app shell" in the README).
 - Run `npm test` before every commit that touches `app.js`. Values from a profile go through `escapeHtml()` in HTML, and new profile fields are loaded in `applyProfileData()`.
+- A new profile field must be added to `PROFILE_FIELDS` (`transfer.js`), or exports leave it out.
 - A new profile field that coaches should see must be added to `SHARED_FIELDS` (`firebase-init.js`).
 - Firestore rules don't deploy with the website; the person runs `firebase deploy --only firestore:rules`.
 - Never uninstall the Android app from a phone to get past a signature mismatch: unsynced training data would be lost.

@@ -2787,48 +2787,34 @@ async function exportProfileHandler(profileId) {
   const p = state.profiles.find((x) => x.id === profileId);
   if (!p) return;
 
-  let data;
-  if (profileId === state.profileId) {
-    data = {
-      maxes: state.maxes,
-      rounding: state.rounding,
-      customExercises: state.customExercises,
-      e1rms: state.e1rms,
-      logs: state.logs,
-      plateSettings: state.plateSettings,
-      trackedLifts: state.trackedLifts,
-      trackSbd: state.trackSbd,
-      weekTitles: state.weekTitles
-    };
-  } else {
-    const remote = await window.Firebase.loadProfileData(state.user.uid, profileId);
-    if (!remote) {
+  let result;
+  let transfer;
+  try {
+    const { uid } = state.user;
+    transfer = await import('./transfer.js');
+    flushPendingSave(); // so the file has the latest edit
+    const [saved, account] = await Promise.all([window.Firebase.loadProfileData(uid, profileId), window.Firebase.loadLibrary(uid)]);
+    if (!saved) {
       showToast('Could not load that profile');
       return;
     }
-    data = {
-      maxes: remote.maxes,
-      rounding: remote.rounding,
-      customExercises: remote.customExercises,
-      e1rms: remote.e1rms || {},
-      logs: remote.logs,
-      plateSettings: remote.plateSettings,
-      trackedLifts: remote.trackedLifts,
-      trackSbd: remote.trackSbd,
-      weekTitles: remote.weekTitles
-    };
+    result = transfer.buildExport({ ...defaultProfileData(), ...saved }, p.name, account, PROGRAM, new Date().toISOString());
+  } catch (e) {
+    console.error('Export failed', e);
+    alert('Export failed, so no file was made. Please try again.');
+    return;
   }
+  // Deleted, or not on this device yet. Never a file that only looks complete.
+  const missing = transfer.countText(result.missing);
+  if (missing && !confirm(`This profile uses ${missing} that can't be found. They may have been deleted, or this device hasn't loaded them yet: then connect to the internet and try again.\n\nExport without them?`)) return;
 
-  const exportObj = {
-    schemaVersion: 1,
-    exportedAt: new Date().toISOString(),
-    name: p.name,
-    ...data
-  };
-
-  const json = JSON.stringify(exportObj, null, 2);
+  const json = JSON.stringify(result.file, null, 2);
   const safeName = p.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'profile';
   const filename = `anvil-${safeName}-${new Date().toISOString().slice(0, 10)}.json`;
+
+  const { schemes, machines } = result.file.library;
+  const included = transfer.countText({ schemes: schemes.length, machines: machines.length });
+  const message = `Profile exported${included ? `, with ${included}` : ''}`;
 
   if (IS_NATIVE) {
     // Browser-style downloads don't work in the Android app: write the file to the app's cache and open the
@@ -2837,6 +2823,7 @@ async function exportProfileHandler(profileId) {
       const { Filesystem, Share } = nativePlugins();
       const { uri } = await Filesystem.writeFile({ path: filename, data: json, directory: 'CACHE', encoding: 'utf8' });
       await Share.share({ title: filename, files: [uri], dialogTitle: 'Export profile' });
+      showToast(message);
     } catch (e) {
       // Closing the share sheet without choosing a target also lands here; that isn't an error worth showing.
       if (!/cancel/i.test(e?.message || '')) alert('Export failed: ' + (e?.message || e));
@@ -2855,7 +2842,7 @@ async function exportProfileHandler(profileId) {
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 
-  showToast('Profile exported');
+  showToast(message);
 }
 
 function importProfileHandler() {
