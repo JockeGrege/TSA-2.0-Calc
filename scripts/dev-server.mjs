@@ -27,7 +27,7 @@ createServer(async (req, res) => {
     if (file === '/sw.js') throw new Error('no offline cache while testing');
     let body = await readFile(join(root, file));
     if (file === '/firebase-init.js') body = connectToEmulators(body.toString());
-    if (file === '/firebase-config.js') body = "window.FIREBASE_CONFIG = { apiKey: 'demo', projectId: 'demo-anvil' };";
+    if (file === '/firebase-config.js') body = "window.FIREBASE_CONFIG = { apiKey: 'demo', projectId: 'demo-anvil' }; window.ANVIL_SIGNUP_OPEN = true;";
     res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' }).end(body);
   } catch {
     res.writeHead(404).end();
