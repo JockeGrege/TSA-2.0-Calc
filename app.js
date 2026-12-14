@@ -1210,8 +1210,8 @@ function renderTableViewDayTable(week, dayIdx, day) {
     const logged = loggedLines(loggedSets(getLogKey(week, dayIdx, exIdx)));
     const cell = (part) => logged.map((l) => `<div>${l[part]}</div>`).join('') || '—';
     rows += `
-      <tr class="${isMain ? 'main-lift-row' : ''}">
-        <td class="col-exercise">${escapeHtml(ex.name)}</td>
+      <tr class="${isMain ? 'main-lift-row' : ''}" onclick="openFromTable(${week},${dayIdx},${exIdx})">
+        <td class="col-exercise"><button>${escapeHtml(ex.name)}</button></td>
         <td>${escapeHtml(ex.sets || '—')}</td>
         <td>${escapeHtml(ex.reps || '—')}</td>
         <td>${escapeHtml(ex.intensity || '—')}</td>
@@ -1225,7 +1225,7 @@ function renderTableViewDayTable(week, dayIdx, day) {
 
   return `
     <div class="program-day-block">
-      <div class="program-day-banner">${day.name}</div>
+      <button class="program-day-banner" onclick="openFromTable(${week},${dayIdx})">${day.name} <span aria-hidden="true">›</span></button>
       <div class="program-table-wrap">
         <table class="program-table">
           <thead>
@@ -1305,7 +1305,7 @@ function renderDay() {
     const logKey = getLogKey(week, dayIdx, exIdx);
 
     html += `
-      <div class="exercise ${isMain ? 'main-lift' : 'accessory'}">
+      <div class="exercise ${isMain ? 'main-lift' : 'accessory'}" id="exercise-${exIdx}">
         <div class="exercise-header">
           <div class="exercise-name">${escapeHtml(ex.name)}</div>
           ${state.readOnly ? '' : `
@@ -1903,6 +1903,7 @@ function navigateTo(view) {
 function performGoBack() {
   state.view = state.viewHistory.pop() || 'home';
   render();
+  if (state.view === 'table') document.body.scrollTop = tableScroll;
 }
 
 function goBack() {
@@ -2285,7 +2286,21 @@ function updateBoard() {
   boardOpen = shouldBeOpen;
 }
 
+let tableScroll = 0; // where the program table was when a day was opened from it, for the way back. The body scrolls, not the window
+
+// A day, at one of its exercises if that's given.
+function openFromTable(week, dayIdx, exIdx = null) {
+  tableScroll = document.body.scrollTop;
+  goToWeekDay(week, dayIdx);
+  const card = exIdx === null ? null : document.getElementById(`exercise-${exIdx}`);
+  if (!card) { document.body.scrollTop = 0; return; }
+  const header = document.querySelector('.header').offsetHeight;
+  document.body.scrollTop += card.getBoundingClientRect().top - header - 12;
+  card.classList.add('is-found');
+}
+
 function goTable(week) {
+  tableScroll = 0;
   state.tableViewWeek = week ?? null;
   navigateTo('table');
 }

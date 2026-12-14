@@ -942,7 +942,25 @@ input.rpe-red {
   text-align: center;
   padding: 8px;
   font-size: 0.85rem;
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
 }
+
+.program-table tbody tr { cursor: pointer; }
+.program-table .col-exercise button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+@media (hover: hover) {
+  .program-day-banner:hover,
+  .program-table tbody tr:hover { background: rgb(var(--muted-rgb) / 0.16); }
+  .program-table tbody tr:hover button { text-decoration: underline; }
+}
+
+/* The exercise that was chosen in the program table */
+.exercise.is-found { animation: found 1.6s ease-out; }
+@keyframes found { from { outline: 2px solid var(--accent); outline-offset: 2px; } to { outline: 2px solid transparent; outline-offset: 2px; } }
 
 .program-table-wrap {
   overflow-x: auto;
