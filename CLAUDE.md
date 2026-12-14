@@ -2,7 +2,7 @@
 
 Mobile-first tracker for the TSA Intermediate 2.0 program. See `README.md` for features and setup.
 
-**Status:** last release 1.7.2 (2026-12-14, tag `v1.7.2`): machines and their real weights, in the form, the logs, on the board and in a coach's view. Before it 1.6.0: progression library and board. Next: phase 6, releases 1.8.0 (logging each set) and 1.9.0 (earned weight, holds, repeat week), agreed, branch `phase6/sets`, plan in `docs/phase6-plan.md`; steps 1 and 2 checked, step 3 (Progress, Program Table, coach view) being built. The full feature is split over phases 4-8; spec in `docs/phase4-spec.md`, split and notes for later phases in `docs/phase4-plan.md`.
+**Status:** last release 1.8.0 (2026-12-14, tag `v1.8.0`): a row for every set, left and right arm, totals for a day. Before it 1.7.2: machines and their real weights. Next: phase 6, release 1.9.0 (earned weight, holds, repeat week: steps 4-7 in `docs/phase6-plan.md`), on a new branch `phase6/progression`, after the person has trained with 1.8.0. The full feature is split over phases 4-8; spec in `docs/phase4-spec.md`, split and notes for later phases in `docs/phase4-plan.md`.
 
 **Way of working:** the phased-delivery skill; plans in `docs/phaseN-plan.md`, releases in `docs/release.md`. One phase = one branch (`phaseN/<name>`) = one version.
 
