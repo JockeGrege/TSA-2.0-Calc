@@ -1,7 +1,7 @@
 // The board: a full-screen map of a profile's exercises and the progression schemes they follow. Website only;
 // app.js loads this file when the board is opened.
 import {
-  blockWeeks, copyScheme, defaultStep, describeGroup, escapeHtml as esc, METHODS, nameInList, newScheme, originalLibrary, parseNote, parseNumber, resolveProfile, ruleText, splitName, testGroup
+  blockWeeks, copyScheme, defaultStep, describeGroup, escapeHtml as esc, keepsWeight, METHODS, nameInList, newScheme, originalLibrary, parseNote, parseNumber, resolveProfile, ruleText, splitName, testGroup
 } from './library.js';
 import { adoptScheme, changesHtml, connectExercises, planWorkouts, renameExercise, setTarget, undoWorkouts } from './workouts.js';
 import { closeEditor, openEditor, selectName, showWaiting } from './scheme-editor.js';
@@ -1252,6 +1252,7 @@ function exerciseDetails(e) {
 }
 
 function earningField({ id, name }, scheme) {
+  if (keepsWeight(scheme)) return `<h3>Adding weight</h3><p class="board-panel-note">This progression keeps the weight the same (${METHODS[scheme.method]}), so more weight is never suggested. Change its Method if you want that.</p>`;
   const { on, step } = profile.earning?.[name] || {};
   return `<h3>Adding weight</h3>
     <label class="board-check"><input type="checkbox" data-earning="${esc(id)}" ${on ? 'checked' : ''} /> Suggest more weight when every set earns it</label>
@@ -1310,7 +1311,7 @@ function schemeDetails(s) {
     </div>
     ${own && !isOwn(s.id) ? "<p class=\"board-panel-note\">It comes from your workouts, so it can't be deleted while exercises follow it. Connect them to another progression first.</p>" : ''}
     <h3>Method</h3><p>${METHODS[s.method]}</p>
-    ${s.rules ? `<p>${ruleText(s.rules)}</p>` : ''}
+    ${s.rules && !keepsWeight(s) ? `<p>${ruleText(s.rules, s.method)}</p>` : ''}
     ${s.note ? `<p class="board-text">${esc(s.note)}</p>` : ''}
     <h3>Used by</h3>
     ${users.length ? users.map((u) => goLink(u)).join('') : '<p>No exercise in this profile.</p>'}

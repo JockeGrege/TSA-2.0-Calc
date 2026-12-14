@@ -459,11 +459,15 @@ export function parseRange(text) {
   return { min: Math.min(low, high), max: Math.max(low, high) };
 }
 
-export function ruleText({ increment, maxRpe, earnedBy }) {
+export function ruleText({ increment, maxRpe, earnedBy }, method = null) {
   const kg = !increment ? null : increment.min === increment.max ? `${increment.min}` : `${increment.min}–${increment.max}`;
-  const add = kg ? `Add ${kg} kg when ${earnedBy === 'topSet' ? 'the top set reaches' : 'all sets reach'} the top of the rep range.` : '';
+  const add = kg ? `Add ${kg} kg when ${earnedBy === 'topSet' ? 'the top set reaches' : 'all sets reach'} ${method === 'time' ? 'the longest hold' : 'the top of the rep range'}.` : '';
   return `${add}${maxRpe ? ` Stay at or below RPE ${maxRpe}.` : ''}`.trim();
 }
+
+// Progressions of the person's own that are meant to stay at one weight. A worked-out one is only called fixed because its notes say
+// nothing about the RPE, so that doesn't count.
+export const keepsWeight = (scheme) => !!scheme?.schemaVersion && ['fixed', 'maintenance'].includes(scheme.method);
 
 // How much weight to add when it's earned, for an exercise without a step of its own.
 export const defaultStep = (rules) => rules?.increment?.min || rules?.increment?.max || 1;

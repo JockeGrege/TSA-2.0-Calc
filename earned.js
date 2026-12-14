@@ -1,6 +1,6 @@
 // When an exercise has earned more weight or its RPE asks for another one, how much, and which coming weeks get it. Pure functions, like library.js.
 // Always in real kg: a machine's number only counts through its readings.
-import { defaultStep, parseGroup, parseNote, TEST_WEEK } from './library.js';
+import { defaultStep, keepsWeight, parseGroup, parseNote, TEST_WEEK } from './library.js';
 import { realWeight, settingFor } from './machines.js';
 import { progressionOf, setTarget } from './workouts.js';
 
@@ -11,12 +11,14 @@ const NEAR = 0.1; // "26.3" in a plan is 26.25 on the bar
 //   reached: all of them done, at the top of the range with the weaker arm, held as long as planned, and not above maxRpe. An empty
 //   RPE doesn't stop it. An empty hold does, as nobody knows: then holdMissing, if the rest is there.
 //   used: the lightest weight of those sets. null if a set's real weight is unknown.
-// sets: as from setsFrom() in sets.js. real(set): its real weight.
-export function judge(line, sets, real, maxRpe = null) {
-  const { sets: count, reps, hold } = parseGroup(line);
+// sets: as from setsFrom() in sets.js. real(set): its real weight. goal: seconds, for a progression on hold time. Then the hold decides,
+// and the lowest reps are enough.
+export function judge(line, sets, real, maxRpe = null, goal = null) {
+  const { sets: count, reps, hold: plannedHold } = parseGroup(line);
+  const hold = goal ?? plannedHold;
   const planned = sets.slice(0, count ?? 0);
   const weakest = (s) => Math.min(Number(s.repsDone), Number(s.right || s.repsDone));
-  if (!count || !reps || planned.length < count || !planned.every((s) => s.done && weakest(s) >= reps.max && !(maxRpe && Number(s.rpe) > maxRpe))) return { reached: false };
+  if (!count || !reps || planned.length < count || !planned.every((s) => s.done && weakest(s) >= (goal ? reps.min : reps.max) && !(maxRpe && Number(s.rpe) > maxRpe))) return { reached: false };
   if (hold && planned.some((s) => s.hold && Number(s.hold) < hold)) return { reached: false };
   if (hold && planned.some((s) => !s.hold)) return { reached: false, holdMissing: true };
   const weights = planned.map((s) => parseFloat(real(s)));
@@ -84,6 +86,10 @@ function seriesOf({ profile, program, schemes, at: [week, dayIdx, exIdx], sugges
   return { found, mine, series };
 }
 
+// What to work up to before the weight goes up: the longest hold in the block. null if no hold is planned.
+export const holdGoal = (lines) => Math.max(0, ...lines.map((line) => parseGroup(line).hold ?? 0)) || null;
+
+
 // Whether anything in a log was done. Numbers that are only filled in don't count.
 export const isDone = (log) => !!(Array.isArray(log?.sets) ? log.sets.some((s) => s?.done) : log?.repsDone);
 const lastDone = (profile, weeks) => weeks.findLast((m) => isDone(profile.logs?.[m.at.join('-')]))?.week;
@@ -94,7 +100,7 @@ const lastDone = (profile, weeks) => weeks.findLast((m) => isDone(profile.logs?.
 // step: the person's own for this exercise, or null. raised: the weights the card gave it before, { key: { kg, before } }.
 // Returns { kind, exercise, ... }:
 //   'more':    kg, used, added, step, raise: [{ week, key, before }] the weeks to change, light: [{ week, kg }] the ones that stay
-//              light, fromE1rm: whether a week to change follows the e1RM now
+//              light, goal: the hold in seconds that was reached, for a progression on hold time, fromE1rm: whether a week to change follows the e1RM now
 //   'planned': kg, week. The next week already asks for enough
 //   'later':   week. That one is logged already, so what to do next is up to it
 //   'hold':    the holds aren't filled in
@@ -104,14 +110,17 @@ export function earnedWeight({ profile, program, schemes, at: [week, dayIdx, exI
   const dayLines = (w, d) => profile.customExercises?.[`${w}-${d}`] || program[w].days[d].exercises;
   const line = dayLines(week, dayIdx)[exIdx];
   if (line.lift) return null;
-  const first = judge(line, sets([week, dayIdx, exIdx]), real);
-  if (!first.reached && !first.holdMissing) return null; // the rest takes longer to find out
+  const count = parseGroup(line).sets;
+  if (!count || sets([week, dayIdx, exIdx]).slice(0, count).filter((s) => s.done).length < count) return null; // the rest takes longer to find out
 
   const planned = seriesOf({ profile, program, schemes, at: [week, dayIdx, exIdx], suggested, machine });
   if (!planned) return null;
-  const { mine, series, found: { place, exercise, scheme: { rules }, group: { kind } } } = planned;
+  const { mine, series, found: { place, exercise, scheme, group: { kind } } } = planned;
+  if (keepsWeight(scheme)) return null;
+  const { rules } = scheme;
   const [, session] = place.key.split('-');
-  const judged = [judge(line, sets([week, dayIdx, exIdx]), real, maxRpeOf(line, rules))];
+  const goal = scheme.method === 'time' ? holdGoal(series.map((m) => m.line)) : null;
+  const judged = [judge(line, sets([week, dayIdx, exIdx]), real, maxRpeOf(line, rules), goal)];
   if (kind === 'top' && rules?.earnedBy !== 'topSet') {
     mine.filter((m) => m.week === week && m.key.startsWith(`${week}-${session}-`) && m.key !== place.key)
       .forEach((m) => judged.push(judge(m.line, sets(m.at), real, maxRpeOf(m.line, rules))));
@@ -143,7 +152,7 @@ export function earnedWeight({ profile, program, schemes, at: [week, dayIdx, exI
   return {
     kind: 'more', ...about, kg: next.kg, used, step, added: round(next.kg - used),
     raise: raise.map((m) => ({ week: m.week, key: m.key, before: m.line.targetKg ?? null })),
-    fromE1rm: raise.some((m) => m.fromE1rm),
+    goal, fromE1rm: raise.some((m) => m.fromE1rm),
     light: coming.filter((m) => light[series.indexOf(m)]).map((m) => ({ week: m.week, kg: m.kg }))
   };
 }
@@ -174,7 +183,8 @@ export function weightsFromLift({ profile, program, schemes, at, sets, suggested
 
   const planned = seriesOf({ profile, program, schemes, at, suggested, machine });
   if (!planned) return null;
-  const { series, found: { exercise } } = planned;
+  const { series, found: { exercise, scheme } } = planned;
+  if (keepsWeight(scheme)) return null;
   const coming = series.filter((m) => m.week > week);
   const open = coming.filter((m) => m.fromE1rm || (m.line.targetKg != null && m.line.targetKg === raised[m.key]?.kg)).map((m) => {
     const { reps: range, rpe: asks } = parseGroup(m.line);

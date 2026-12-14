@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { judge, lightWeeks, nextWeight, targetOf } from '../earned.js';
+import { newScheme } from '../library.js';
 import { newMachine } from '../machines.js';
 import { profile, sleep, startApp } from './harness.mjs';
 
@@ -280,4 +281,54 @@ test('adjusted weeks are the base for double progression, and back-offs follow t
   train(2, 7, lifted('35', '8'));
   train(2, 10, [{}, {}], 1);
   assert.match(app.earnedHtml(2, 0, 0), /earned more.*36<\/strong>/);
+});
+
+test('a back-off follows what the top set really was, once that is done', async () => {
+  const lines = () => [line('5-7', null, { name: `${NAME} - top set`, sets: '1', intensity: 'RPE 8', rpe: 8 }), line('8-10', null, { name: `${NAME} - back-off`, sets: '2', percentOfTop: 0.85 })];
+  const { app, state, train } = await start(fromE1rm({ customExercises: block(lines) }));
+  assert.equal(app.greyFor(1, 0, 1, 0).weightUsed, '31');
+  app.saveLog(1, 0, 0, 'weightUsed', '35', 0); // not done yet
+  assert.equal(app.greyFor(1, 0, 1, 0).weightUsed, '31');
+  train(1, 5, lifted('35', '8'));
+  assert.equal(app.greyFor(1, 0, 1, 0).weightUsed, '30');
+  assert.match(app.targetHtml(app.getExercises(1, 0), 1, 1, 0), /<strong>30<\/strong> kg real, 85% of the 35 kg you did/);
+  assert.match(app.targetHtml(app.getExercises(2, 0), 1, 2, 0), /<strong>31<\/strong> kg real, 85% of top set/); // other weeks: the plan
+  state.customExercises['1-0'][1].targetKg = 28; // its own target
+  assert.equal(app.greyFor(1, 0, 1, 0).weightUsed, '28');
+});
+
+// An own progression that the exercise was connected to.
+const follows = (method, group, more = {}) => {
+  const scheme = { ...newScheme('own', 'Mine'), method };
+  Object.assign(scheme.weeks[0].sessions[0].groups[0], { sets: 3, reps: { min: 6, max: 8 }, rpe: 7 });
+  scheme.weeks = group.map((g, i) => ({ week: i + 1, sessions: [{ day: 1, groups: [{ ...scheme.weeks[0].sessions[0].groups[0], ...g }] }] }));
+  return { schemes: [scheme], links: { [`ex-${slug(NAME)}`]: { schemeId: 'own' } }, ...more };
+};
+const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+
+test('Fixed weight and Maintenance never ask for another weight', async () => {
+  for (const [method, asks] of [['double', true], ['fixed', false], ['maintenance', false]]) {
+    const { app, train } = await start({ customExercises: block(() => line('6-8', 20)), ...follows(method, [{}]) });
+    train(1, 8);
+    assert.equal(app.earnedHtml(1, 0, 0) !== '', asks, method);
+  }
+});
+
+test('hold time: work up to the longest hold, then the weight goes up and the hold starts over', async () => {
+  const holds = [8, 10, 12, 15, 8, 10, 12, 15];
+  const { app, state, train, targets } = await start({ customExercises: block((i) => line(`6-8 + ${holds[i]}s hold`, 20)), ...follows('time', holds.map((hold) => ({ hold }))) });
+  const card = (week) => app.targetHtml(app.getExercises(week, 0), 0, week, 0);
+  assert.match(card(1), /More weight at 15 s/);
+  assert.equal(app.greyFor(1, 0, 0, 0).hold, ''); // nothing to beat yet, and the goal isn't what was done
+  train(1, 8, [{ hold: '9' }, { hold: '8' }, { hold: '8' }]);
+  assert.equal(app.earnedHtml(1, 0, 0), ''); // the week's hold, but not the longest
+  assert.match(card(2), /Last hold 9, 8, 8 s, more weight at 15 s/);
+  assert.equal(app.greyFor(2, 0, 0, 0).hold, '9');
+  train(2, 6, [{ hold: '15' }, { hold: '15' }, { hold: '16' }]); // the lowest reps are enough
+  assert.match(app.earnedHtml(2, 0, 0), /earned more: <strong>22\.5<\/strong>.*Every set was held for 15 s\. The hold starts over/s);
+  app.useEarned(2, 0, 0);
+  same(targets(), [20, 20, ...Array(6).fill(22.5)]);
+  assert.match(card(3), /More weight at 15 s/);
+  assert.equal(app.greyFor(3, 0, 0, 0).hold, '');
+  assert.ok(state.logs['2-0-0']);
 });

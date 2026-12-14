@@ -1241,6 +1241,7 @@ input.rpe-red {
 
 .log-machine { margin-top: 8px; color: var(--text-muted); font-size: 0.85rem; }
 .log-machine:empty { display: none; }
+.exercise-meta .target { display: contents; }
 .earned { margin-top: 8px; padding: 12px; border: 1px solid var(--accent); border-radius: var(--radius-sm); font-size: 0.9rem; }
 .earned:empty { display: none; }
 .earned p { margin: 0; }
