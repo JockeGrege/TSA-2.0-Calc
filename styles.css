@@ -1195,11 +1195,11 @@ input.rpe-red {
 
 /* Logged sets */
 .log-sets { display: grid; gap: 6px; }
-.set-row { display: grid; grid-template-columns: 24px minmax(0, 1.4fr) repeat(calc(var(--fields) - 1), minmax(0, 1fr)) 44px; gap: 6px; align-items: start; }
+.set-row { display: grid; grid-template-columns: 24px minmax(64px, 1.4fr) repeat(calc(var(--fields) - 1), minmax(0, 1fr)) 44px; gap: 6px; align-items: start; }
 .set-head span { color: var(--text-dim); font-size: 0.7rem; text-align: center; }
 .set-head span:first-child { text-align: left; }
 .set-number { align-self: start; line-height: 44px; color: var(--text-muted); font-family: var(--mono); font-size: 0.85rem; }
-.set-row input { height: 44px; padding: 0 4px; font-size: 1rem; text-align: center; }
+.set-row input { height: 44px; padding: 0 2px; font-size: 1rem; text-align: center; }
 .set-row input::placeholder { color: var(--text-dim); }
 .set-row small { display: block; color: var(--text-muted); font-size: 0.72rem; text-align: center; }
 .set-row small:empty { display: none; }
@@ -1207,6 +1207,10 @@ input.rpe-red {
 .set-tick { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); background: none; color: var(--text-dim); cursor: pointer; }
 .set-tick[aria-pressed="true"] { border-color: var(--green); background: var(--green); color: #0b1a10; }
 .set-buttons { display: flex; gap: 16px; margin-top: 4px; }
+.set-buttons [data-total] { margin-left: auto; padding: 10px 0; color: var(--text-muted); font-size: 0.85rem; }
+.form-check { display: flex; align-items: center; gap: 10px; margin: 0 0 16px; color: var(--text); font-size: 0.9rem; cursor: pointer; }
+.form-check.hidden { display: none; }
+.form-check input { width: 20px; height: 20px; flex: none; accent-color: var(--accent); }
 .set-buttons button { padding: 10px 0; border: 0; background: none; color: var(--text-muted); font: inherit; font-size: 0.85rem; cursor: pointer; }
 
 .log-machine { margin-top: 8px; color: var(--text-muted); font-size: 0.85rem; }

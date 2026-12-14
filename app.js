@@ -118,6 +118,8 @@ const state = {
   machines: {}, // exercise name -> id of the machine it's done on
   machineList: null, // the account's machines (see machines.js), or null until they're loaded
   machinesUnsubscribe: null,
+  exerciseDetails: {}, // what the person chose for exercises, in every profile: id -> { name, sides, ... }
+  detailsUnsubscribe: null,
   // "week-dayIdx-exIdx" -> { weightUsed, repsDone, rpe }. On a machine also { machine, realKg, plates }: its id, what weightUsed, the
   // machine's number, was in real weight then, and the plates on top of it, such as [1.25]. realKg includes them.
   // With sets: see sets.js. These fields are then the best set's.
@@ -1930,6 +1932,33 @@ async function watchMachines(uid) {
   });
 }
 
+function watchExerciseDetails(uid) {
+  state.detailsUnsubscribe?.();
+  state.detailsUnsubscribe = window.Firebase.watchExerciseDetails(uid, (details) => {
+    state.exerciseDetails = details;
+    if (state.view === 'day' && !mainEl.contains(document.activeElement)) render();
+  });
+}
+
+// Whether each arm is logged: the person's choice, or else what the name or note says, as on the board.
+function isEachSide(ex) {
+  if (ex.lift) return false;
+  const name = exerciseName(ex.name);
+  // The choices belong to the signed-in person, not to the profile a coach is looking at.
+  const chosen = !state.readOnly && Object.values(state.exerciseDetails).find((d) => d.name === name && d.sides)?.sides;
+  return chosen ? chosen === 'each' : /\b(left|right) arm first\b/i.test(`${ex.name} ${ex.note ?? ''}`);
+}
+
+async function saveEachSide(name, each) {
+  const { uid } = state.user;
+  const choice = { name: exerciseName(name), sides: each ? 'each' : 'both' };
+  const { exerciseIdOf } = await import('./library.js');
+  const id = exerciseIdOf(choice.name, PROGRAM);
+  state.exerciseDetails = { ...state.exerciseDetails, [id]: { ...state.exerciseDetails[id], ...choice } };
+  window.Firebase.saveExerciseDetails(uid, id, choice);
+  if (state.view === 'day') render();
+}
+
 function stopWatchingMachines() {
   state.machinesUnsubscribe?.();
   state.machinesUnsubscribe = null;
@@ -3114,7 +3143,7 @@ function sanitizeRPEValue(value) {
 function saveLog(week, dayIdx, exIdx, field, value, set = null) {
   let sanitized;
   if (field === 'weightUsed') sanitized = sanitizeNonNegativeDecimal(value);
-  else if (field === 'repsDone' || field === 'hold') sanitized = sanitizeNonNegativeInt(value);
+  else if (['repsDone', 'right', 'hold'].includes(field)) sanitized = sanitizeNonNegativeInt(value);
   else if (field === 'rpe') sanitized = sanitizeRPEValue(value);
   else sanitized = value;
 
@@ -3128,10 +3157,10 @@ function saveLog(week, dayIdx, exIdx, field, value, set = null) {
     entry[field] = sanitized;
   }
   // The reps say that the set is done, at the weight shown in grey if none was typed.
-  if (set !== null && field === 'repsDone') {
-    entry.done = !!sanitized;
+  if (set !== null && (field === 'repsDone' || field === 'right')) {
+    entry.done = !!entry.repsDone && (!isEachSide(exercises[exIdx]) || !!entry.right);
     const grey = greyFor(week, dayIdx, exIdx, set);
-    if (sanitized && !entry.weightUsed && grey.weightUsed) Object.assign(entry, weightOnMachine(exercises[exIdx], grey.weightUsed, grey.plates));
+    if (entry.done && !entry.weightUsed && grey.weightUsed) Object.assign(entry, weightOnMachine(exercises[exIdx], grey.weightUsed, grey.plates));
   }
   putEntry(key, set, entry);
   return sanitized;
@@ -3143,7 +3172,7 @@ function putEntry(key, set, entry) {
   if (set === null) {
     state.logs[key] = entry;
   } else {
-    const log = withSet(state.logs[key], set, entry, (s) => estimate1RM(loggedRealKg(s), s.repsDone, s.rpe));
+    const log = withSet(state.logs[key], set, entry, (s) => estimate1RM(loggedRealKg(s), setReps(s), s.rpe));
     if (log) state.logs[key] = log;
     else delete state.logs[key];
   }
@@ -3170,50 +3199,67 @@ function greyFor(week, dayIdx, exIdx, set) {
   const machine = machineOf(ex);
   const found = machine && real != null ? machineMath.settingFor(machine, Number(real)) : null;
   const weight = machine ? found?.setting : real;
-  return greySet(setsOf(state.logs[getLogKey(week, dayIdx, exIdx)]), set ?? 0, {
+  const sets = setsOf(state.logs[getLogKey(week, dayIdx, exIdx)]);
+  const grey = greySet(sets, set ?? 0, {
     weightUsed: weight == null ? '' : String(weight), plates: found?.plate ? [found.plate] : undefined,
-    repsDone: plan.reps, hold: plan.hold, rpe: ex.type === 'rpe' && ex.rpe != null ? String(ex.rpe) : ''
+    repsDone: plan.reps, right: plan.reps, hold: plan.hold, rpe: ex.type === 'rpe' && ex.rpe != null ? String(ex.rpe) : ''
   });
+  const left = sets[set ?? 0]?.repsDone;
+  return left ? { ...grey, right: left } : grey; // the right arm matches the left
 }
 
 const TICK_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
 const platesTag = (plates) => (plates?.length ? `+${escapeHtml(plates.join(' +'))}` : '');
 
+function setFields(ex, sets) {
+  const reps = isEachSide(ex) || sets.some((s) => s.right) ? [['repsDone', 'Left', 'numeric'], ['right', 'Right', 'numeric']] : [['repsDone', 'Reps', 'numeric']];
+  const hold = plannedSets(ex).hold || sets.some((s) => s.hold) ? [['hold', 'Hold, s', 'numeric']] : [];
+  return [['weightUsed', 'Weight', 'decimal'], ...reps, ...hold, ['rpe', 'RPE', 'decimal']];
+}
+
 function setsHtml(week, dayIdx, exIdx, exercises) {
   const key = getLogKey(week, dayIdx, exIdx);
-  const log = state.logs[key];
-  const plan = plannedSets(exercises[exIdx]);
-  const single = isOneLine(log);
-  const sets = setsOf(log);
-  const count = single ? 1 : Math.max(plan.sets ?? 1, sets.length) + (extraSets[key] || 0);
-  const fields = [['weightUsed', 'Weight', 'decimal'], ['repsDone', 'Reps', 'numeric'], ...(plan.hold || sets.some((s) => s.hold) ? [['hold', 'Hold, s', 'numeric']] : []), ['rpe', 'RPE', 'decimal']];
-  const rows = Array.from({ length: count }, (_, i) => {
-    const set = single ? null : i;
-    const entry = entryAt(key, set);
-    const grey = single || state.readOnly ? {} : greyFor(week, dayIdx, exIdx, i);
-    const name = single ? 'All sets' : `Set ${i + 1}`;
-    const cells = fields.map(([field, label, mode]) => {
-      const color = field === 'rpe' ? rpeColorClass(entry.rpe) : '';
-      const value = escapeHtml(entry[field] || '');
-      const plates = field === 'weightUsed' ? `<small>${platesTag(entry.weightUsed ? platesOf(entry) : grey.plates)}</small>` : '';
-      return state.readOnly ? `<div><p class="log-readonly-value ${color}">${value || '—'}</p>${plates}</div>`
-        : `<div><input type="text" inputmode="${mode}" data-field="${field}" class="${color}" value="${value}" placeholder="${escapeHtml(grey[field] || '—')}" aria-label="${name}, ${label}" autocomplete="off"
-            onfocus="setFocused(this)" oninput="setTyped(this)" onchange="setChanged(this)" />${plates}</div>`;
-    });
-    const tick = single || state.readOnly ? '<span></span>' : `<button class="set-tick" aria-pressed="${!!entry.done}" aria-label="${name} done" onclick="tickSet(this)">${TICK_ICON}</button>`;
-    return `<div class="set-row ${entry.done ? 'is-done' : ''}" data-set="${single ? '' : i}"><span class="set-number">${single ? 'All' : i + 1}</span>${cells.join('')}${tick}</div>`;
-  });
+  const sets = setsOf(state.logs[key]);
+  const single = isOneLine(state.logs[key]);
+  const fields = single ? setFields({ lift: true }, []) : setFields(exercises[exIdx], sets);
+  const count = single ? 1 : rowsFor(plannedSets(exercises[exIdx]), sets) + (extraSets[key] || 0);
+  const rows = Array.from({ length: count }, (_, i) => setRowHtml(week, dayIdx, exIdx, single ? null : i, fields));
   return `<div class="log-sets" id="sets-${key}" data-at="${key}" style="--fields:${fields.length}">
       <div class="set-row set-head"><span>Set</span>${fields.map(([, label]) => `<span>${label}</span>`).join('')}<span></span></div>${rows.join('')}</div>`;
 }
 
+// set: null for a log from before there were sets.
+function setRowHtml(week, dayIdx, exIdx, set, fields) {
+  const entry = entryAt(getLogKey(week, dayIdx, exIdx), set);
+  const grey = set === null || state.readOnly ? {} : greyFor(week, dayIdx, exIdx, set);
+  const name = set === null ? 'All sets' : `Set ${set + 1}`;
+  const cells = fields.map(([field, label, mode]) => {
+    const color = field === 'rpe' ? rpeColorClass(entry.rpe) : '';
+    const value = escapeHtml(entry[field] || '');
+    const plates = field === 'weightUsed' ? `<small>${platesTag(entry.weightUsed ? platesOf(entry) : grey.plates)}</small>` : '';
+    return state.readOnly ? `<div><p class="log-readonly-value ${color}">${value || '—'}</p>${plates}</div>`
+      : `<div><input type="text" inputmode="${mode}" data-field="${field}" class="${color}" value="${value}" placeholder="${escapeHtml(grey[field] || '—')}" aria-label="${name}, ${label}" autocomplete="off"
+          onfocus="setFocused(this)" oninput="setTyped(this)" onchange="setChanged(this)" />${plates}</div>`;
+  });
+  const tick = set === null || state.readOnly ? '<span></span>' : `<button class="set-tick" aria-pressed="${!!entry.done}" aria-label="${name} done" onclick="tickSet(this)">${TICK_ICON}</button>`;
+  return `<div class="set-row ${entry.done ? 'is-done' : ''}" data-set="${set ?? ''}"><span class="set-number">${set === null ? 'All' : set + 1}</span>${cells.join('')}${tick}</div>`;
+}
+
+// "14 of 20 reps", for an exercise with a total for the day.
+function totalText(week, dayIdx, exIdx) {
+  const { total } = plannedSets(getExercises(week, dayIdx)[exIdx]);
+  const sets = setsOf(state.logs[getLogKey(week, dayIdx, exIdx)]);
+  return total && sets.length ? `${repsSoFar(sets)} of ${total} reps` : '';
+}
+
 function setButtonsHtml(week, dayIdx, exIdx, ex) {
-  if (state.readOnly) return '';
+  const total = `<span data-total>${totalText(week, dayIdx, exIdx)}</span>`;
+  if (state.readOnly) return `<div class="set-buttons">${total}</div>`;
   const key = getLogKey(week, dayIdx, exIdx);
   const at = `${week},${dayIdx},${exIdx}`;
-  if (isOneLine(state.logs[key])) return `<div class="set-buttons"><button onclick="splitIntoSets(${at})">Log each set</button></div>`;
-  const more = (extraSets[key] || 0) > 0 || setsOf(state.logs[key]).length > (plannedSets(ex).sets ?? 1);
-  return `<div class="set-buttons"><button onclick="addSet(${at})">+ Set</button>${more ? `<button onclick="removeSet(${at})">Remove last set</button>` : ''}</div>`;
+  if (isOneLine(state.logs[key])) return `<div class="set-buttons"><button onclick="splitIntoSets(${at})">Log each set</button>${total}</div>`;
+  const more = (extraSets[key] || 0) > 0 || setsOf(state.logs[key]).length > (plannedSets(ex).sets ?? 0);
+  return `<div class="set-buttons"><button onclick="addSet(${at})">+ Set</button>${more ? `<button onclick="removeSet(${at})">Remove last set</button>` : ''}${total}</div>`;
 }
 
 // Where a field or button on the card belongs: [week, dayIdx, exIdx, set].
@@ -3249,7 +3295,9 @@ function tickSet(button) {
   if (entry.done) {
     const grey = greyFor(week, dayIdx, exIdx, set);
     if (!entry.weightUsed && grey.weightUsed) Object.assign(entry, weightOnMachine(getExercises(week, dayIdx)[exIdx], grey.weightUsed, grey.plates));
-    for (const field of ['repsDone', 'hold', 'rpe']) entry[field] ||= grey[field];
+    entry.repsDone ||= grey.repsDone;
+    if (isEachSide(getExercises(week, dayIdx)[exIdx])) entry.right ||= entry.repsDone;
+    for (const field of ['hold', 'rpe']) entry[field] ||= grey[field];
   }
   putEntry(key, set, entry);
   activeSets[key] = set;
@@ -3259,7 +3307,15 @@ function tickSet(button) {
 // Puts what's logged on the card without drawing it again, so a field keeps its focus and a tap isn't lost.
 function refreshSets(week, dayIdx, exIdx) {
   const key = getLogKey(week, dayIdx, exIdx);
-  document.getElementById(`sets-${key}`).querySelectorAll('[data-set]').forEach((row) => {
+  const list = document.getElementById(`sets-${key}`);
+  const ex = getExercises(week, dayIdx)[exIdx];
+  const sets = setsOf(state.logs[key]);
+  // The next row towards a total.
+  for (let i = list.querySelectorAll('[data-set]').length; !isOneLine(state.logs[key]) && i < rowsFor(plannedSets(ex), sets); i++) {
+    list.insertAdjacentHTML('beforeend', setRowHtml(week, dayIdx, exIdx, i, setFields(ex, sets)));
+  }
+  list.parentElement.querySelector('[data-total]').textContent = totalText(week, dayIdx, exIdx);
+  list.querySelectorAll('[data-set]').forEach((row) => {
     const set = row.dataset.set === '' ? null : Number(row.dataset.set);
     const entry = entryAt(key, set);
     const grey = set === null ? {} : greyFor(week, dayIdx, exIdx, set);
@@ -3563,6 +3619,7 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
       <label id="edit-machine-label">Machine (all weeks)</label>
       <div id="edit-machine"></div>
     </div>
+    <label class="form-check ${ex.lift ? 'hidden' : ''}" id="edit-sides-group"><input type="checkbox" id="edit-sides" ${!isNew && isEachSide(ex) ? 'checked' : ''} /> Log left and right arm separately (all weeks)</label>
     <div class="form-group note-field" id="edit-note-group">
       <div class="note-field-head">
         <label for="edit-note">Note (equipment, etc.)</label>
@@ -3957,6 +4014,9 @@ function saveModalExercise() {
 
   if (!lift) saveE1rm(name, decimal('edit-e1rm'), mode);
   if (!lift && state.editing.machinePicked) chooseMachine(name, state.editing.machineId);
+  const sides = document.getElementById('edit-sides');
+  const lostByRename = mode === 'edit' && name !== old.name && sides.checked && !isEachSide(newEx);
+  if (!lift && (sides.checked !== sides.defaultChecked || lostByRename)) saveEachSide(name, sides.checked);
   if (trackedSel === '__new__') saveState();
   if (mode === 'edit' && saveWithProgression(newEx, old)) return;
 
@@ -4213,6 +4273,7 @@ async function loadUserProfileContext(uid) {
   }
   if (!IS_NATIVE) reopenBoardAfterReload(uid);
   watchMachines(uid);
+  watchExerciseDetails(uid);
 }
 
 // Startup shows the cached profile list immediately; this picks up changes made on other devices.
@@ -4320,6 +4381,9 @@ async function init() {
         stopWatchingUserDoc();
         stopWatchingProfile();
         stopWatchingMachines();
+        state.detailsUnsubscribe?.();
+        state.detailsUnsubscribe = null;
+        state.exerciseDetails = {};
         state.profileId = null;
         state.profiles = [];
         state.view = 'auth';

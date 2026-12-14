@@ -1235,8 +1235,7 @@ function exerciseDetails(e) {
       <h3>Weeks</h3>${weekTable(scheme, link)}` : ''}
     ${scheme ? '<p class="board-panel-note">Targets are real weights, for this exercise only. A grey one comes from the top set, the e1RM or the note on that workout card, in that order. Type a weight to set your own.</p>' : ''}
     <h3>Logging</h3>
-    <label class="board-check"><input type="checkbox" data-exercise="${esc(e.id)}" data-setting="sides" ${e.sides === 'each' ? 'checked' : ''} /> Left and right arm separately</label>
-    <p class="board-panel-note">The workouts don't have separate fields for this yet.</p>`;
+    <label class="board-check"><input type="checkbox" data-exercise="${esc(e.id)}" data-setting="sides" ${e.sides === 'each' ? 'checked' : ''} /> Left and right arm separately</label>`;
 }
 
 function machineField(exerciseId) {
