@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import vm from 'node:vm';
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
-const APP_SOURCE = read('app.js');
+const APP_SOURCE = `${read('sets.js')}\n${read('app.js')}`;
 const PROGRAM_JSON = read('program_data.json');
 
 export { sleep };
