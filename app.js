@@ -2362,13 +2362,13 @@ function toggleAuthMode() {
   render();
 }
 
+// None of these may say whether an email address has an account.
 function friendlyAuthError(e) {
   const code = (e && e.code) || '';
-  if (code.includes('wrong-password') || code.includes('invalid-credential')) return 'Incorrect email or password.';
-  if (code.includes('email-already-in-use')) return 'An account with that email already exists.';
+  if (['wrong-password', 'invalid-credential', 'user-not-found'].some((c) => code.includes(c))) return 'Incorrect email or password.';
+  if (code.includes('email-already-in-use')) return "Couldn't create the account. If you already have one, sign in instead.";
   if (code.includes('weak-password')) return 'Password should be at least 6 characters.';
-  if (code.includes('admin-restricted-operation')) return "New accounts are closed, and there is no account with that email. If you have one, sign in the way you did before.";
-  if (code.includes('user-not-found')) return 'No account found with that email.';
+  if (code.includes('admin-restricted-operation')) return "New accounts are closed. If you already have one, sign in the way you did before.";
   return 'Something went wrong. Please try again.';
 }
 
