@@ -4,7 +4,7 @@
  */
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
-const APP_VERSION = '1.7.1';
+const APP_VERSION = '1.7.2';
 // True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
 const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const HEADER_BRAND = '<span class="header-brand" role="img" aria-label="Anvil"></span>';
@@ -1430,6 +1430,9 @@ function renderWarmupTableRows(scheme, targetWeight, week, dayIdx, exIdx) {
   return rows.join('');
 }
 
+// Firebase itself decides whether new accounts can be made; this only leaves out a form that would be refused.
+const SIGNUP_OPEN = !!window.ANVIL_SIGNUP_OPEN;
+
 function renderAuth() {
   const isSignup = state.authMode === 'signup';
   let html = `
@@ -1448,10 +1451,10 @@ function renderAuth() {
       ${state.authBusy ? `<div class="auth-busy" role="status"><span class="spinner"></span>Signing in…</div>` : ''}
       <button class="btn btn-primary btn-block" onclick="submitAuth()" ${state.authBusy ? 'disabled' : ''}>${isSignup ? 'Create Account' : 'Sign In'}</button>
       <button class="btn btn-secondary btn-block mt-2" onclick="handleGoogleSignIn()" ${state.authBusy ? 'disabled' : ''}>Sign in with Google</button>
-      <p class="note" style="text-align:center;margin-top:16px;">
+      ${!SIGNUP_OPEN ? '' : `<p class="note" style="text-align:center;margin-top:16px;">
         ${isSignup ? 'Already have an account?' : "Don't have an account?"}
         <a href="#" onclick="toggleAuthMode();return false;">${isSignup ? 'Sign In' : 'Create one'}</a>
-      </p>
+      </p>`}
     </div>
   `;
   mainEl.innerHTML = html;
@@ -2364,6 +2367,7 @@ function friendlyAuthError(e) {
   if (code.includes('wrong-password') || code.includes('invalid-credential')) return 'Incorrect email or password.';
   if (code.includes('email-already-in-use')) return 'An account with that email already exists.';
   if (code.includes('weak-password')) return 'Password should be at least 6 characters.';
+  if (code.includes('admin-restricted-operation')) return "New accounts are closed, and there is no account with that email. If you have one, sign in the way you did before.";
   if (code.includes('user-not-found')) return 'No account found with that email.';
   return 'Something went wrong. Please try again.';
 }
