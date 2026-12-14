@@ -3,7 +3,7 @@
 // library: { schemes: [scheme], machines: [machine, picture included], exercises: { id: details }, colors: { schemeId: color } }
 //   Own schemes, machines and exercise details belong to the account, not to a profile (see firebase-init.js).
 
-import { METHODS, originalLibrary, resolveProfile, stable, TEST_WEEK } from './library.js';
+import { exerciseIdOf, METHODS, originalLibrary, resolveProfile, splitName, stable, TEST_WEEK } from './library.js';
 import { cleanMachine } from './machines.js';
 
 export const FILE_VERSION = 2; // 1: without links, machines, boardLayout and library
@@ -21,7 +21,7 @@ export function machinesUsed(profile) {
 }
 
 // account: { schemes, machines, exercises, colors }, everything the account has.
-// Returns { file, missing }. missing: { schemes, machines }, how many the profile refers to that the account doesn't have.
+// Returns { file, missing }. missing: what the profile refers to and the account doesn't have, see lost().
 export function buildExport(profile, name, account, program, exportedAt) {
   const choices = Object.entries(profile.links || {});
   const chosen = new Set(choices.map(([, choice]) => choice.schemeId));
@@ -50,11 +50,34 @@ export function buildExport(profile, name, account, program, exportedAt) {
         colors: pick(account.colors?.schemes, colored)
       }
     },
-    missing: {
-      schemes: [...chosen].filter((id) => !known.has(id)).length,
-      machines: used.size - machines.length
-    }
+    missing: lost(profile, program, found.links, (id) => known.has(id), (id) => machines.some((m) => m.id === id))
   };
+}
+
+// The exercises whose progression or machine isn't there, by name: [{ exercise, kind: 'progression' | 'machine' }]. Only those
+// that are in the profile's workouts or logs: a connection of one that isn't there any more does nothing.
+function lost(profile, program, links, hasScheme, hasMachine) {
+  const found = new Map();
+  const add = (exercise, kind) => found.set(`${kind} ${exercise}`, { exercise, kind });
+  const lines = (week, day) => profile.customExercises?.[`${week}-${day}`] || program[week]?.days[day]?.exercises || [];
+  const names = new Map();
+  for (const week of Object.keys(program)) program[week].days.forEach((_, day) => lines(week, day).forEach((line) => {
+    const { name } = splitName(line.name);
+    names.set(name, exerciseIdOf(name, program));
+  }));
+  const used = new Set(links.map((l) => l.exerciseId));
+  for (const [name, id] of names) {
+    const choice = profile.links?.[id];
+    if (used.has(id) && choice && !hasScheme(choice.schemeId)) add(name, 'progression');
+    const machine = profile.machines?.[name];
+    if (machine && !hasMachine(machine)) add(name, 'machine');
+  }
+  for (const [key, log] of Object.entries(profile.logs || {})) {
+    const [week, day, line] = key.split('-');
+    const name = lines(week, day)[line]?.name;
+    if (name && [...machinesUsed({ logs: { [key]: log } })].some((id) => !hasMachine(id))) add(splitName(name).name, 'machine');
+  }
+  return [...found.values()];
 }
 
 const count = (n, one) => (n ? [`${n} ${one}${n === 1 ? '' : 's'}`] : []);
@@ -142,11 +165,11 @@ export const isFromNewerApp = (file) => Number(file?.schemaVersion) > FILE_VERSI
 // account: as in buildExport, and certain: false if it may be incomplete (offline). Then what seems to be missing gets a new
 //   id, so it can't end up on top of something that is there, and the settings that count for every profile are left out.
 // Returns { profile: { links, machines, boardLayout, logs }, library (as in a file, only what to add), report }.
-//   report: { added, same, copied: each { schemes: [name], machines: [name] }, broken, left }. broken: connections to something
-//   that is in neither the file nor the account. left: whether settings were left out.
-export function planImport(file, account, newId) {
+//   report: { added, same, copied: each { schemes: [name], machines: [name] }, broken, left }. broken: exercises connected
+//   to something that is in neither the file nor the account, see lost(). left: whether settings were left out.
+export function planImport(file, account, program, newId) {
   const library = isObject(file.library) ? file.library : {};
-  const report = { added: { schemes: [], machines: [] }, same: { schemes: [], machines: [] }, copied: { schemes: [], machines: [] }, broken: 0, left: false };
+  const report = { added: { schemes: [], machines: [] }, same: { schemes: [], machines: [] }, copied: { schemes: [], machines: [] }, broken: [], left: false };
 
   // Returns { ids: id in the file -> id in the account, items: what to add }.
   const place = (kind, incoming, clean) => {
@@ -210,16 +233,19 @@ export function planImport(file, account, newId) {
 
   const schemeFor = (id) => schemes.ids.get(id) ?? (typeof id === 'string' && (isOriginal(id) || account.schemes.some((s) => s.id === id)) ? id : null);
   const machineFor = (id) => machines.ids.get(id) ?? (account.machines.some((m) => m.id === id) ? id : null);
-  const connected = (pairs, target) => pairs.filter(([, to]) => {
-    const found = target(to) !== null;
-    if (!found) report.broken++;
-    return found;
-  });
+  const connected = (pairs, target) => pairs.filter(([, to]) => target(to) !== null);
   const choices = entries(file.links).filter(([id, choice]) => isExerciseId(id) && isObject(choice)).map(([id, choice]) => [id, choice.schemeId, choice]);
 
   // A log keeps the id of a machine that's gone: its real weight is in the log itself.
   const moved = (entry) => (isObject(entry) && machines.ids.has(entry.machine) ? { ...entry, machine: machines.ids.get(entry.machine) } : entry);
   const logs = Object.fromEntries(entries(file.logs).map(([key, log]) => [key, isObject(log) && Array.isArray(log.sets) ? { ...moved(log), sets: log.sets.map(moved) } : moved(log)]));
+
+  try {
+    const { links } = resolveProfile({ ...file, links: {} }, program, []);
+    report.broken = lost(file, program, links, (id) => schemeFor(id) !== null, (id) => machineFor(id) !== null);
+  } catch (e) {
+    console.warn('Could not name what is missing', e); // workouts the app can't read: that's no reason to refuse the rest
+  }
 
   return {
     profile: {

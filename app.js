@@ -2789,6 +2789,7 @@ async function exportProfileHandler(profileId) {
 
   let result;
   let transfer;
+  let certain;
   try {
     const { uid } = state.user;
     transfer = await import('./transfer.js');
@@ -2798,6 +2799,7 @@ async function exportProfileHandler(profileId) {
       showToast('Could not load that profile');
       return;
     }
+    ({ certain } = account);
     result = transfer.buildExport({ ...defaultProfileData(), ...saved }, p.name, account, PROGRAM, new Date().toISOString());
   } catch (e) {
     console.error('Export failed', e);
@@ -2805,8 +2807,7 @@ async function exportProfileHandler(profileId) {
     return;
   }
   // Deleted, or not on this device yet. Never a file that only looks complete.
-  const missing = transfer.countText(result.missing);
-  if (missing && !confirm(`This profile uses ${missing} that can't be found. They may have been deleted, or this device hasn't loaded them yet: then connect to the internet and try again.\n\nExport without them?`)) return;
+  if (result.missing.length && !confirm(missingText(result.missing, certain))) return;
 
   const json = JSON.stringify(result.file, null, 2);
   const safeName = p.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'profile';
@@ -2843,6 +2844,17 @@ async function exportProfileHandler(profileId) {
   URL.revokeObjectURL(url);
 
   showToast(message);
+}
+
+// missing: see lost() in transfer.js. certain: false if they may only not be on this device.
+function missingText(missing, certain) {
+  const names = missing.map(({ exercise, kind }) => `• ${exercise}: its ${kind}`).join('\n');
+  if (!certain) return `Anvil can't reach your account right now, and these aren't on this device:\n\n${names}\n\nTo include them, cancel, connect to the internet and export again. Export without them?`;
+  const effects = [
+    missing.some((m) => m.kind === 'progression') && "Exercises without their progression follow the profile's own workouts. They do that already, and will after an import.",
+    missing.some((m) => m.kind === 'machine') && 'Logged sets on a deleted machine are kept.'
+  ].filter(Boolean).join(' ');
+  return `These have been deleted, so they can't be in the file:\n\n${names}\n\n${effects} Everything else is included.\n\nExport?`;
 }
 
 function importProfileHandler() {
@@ -2915,7 +2927,7 @@ async function importParsedProfile(parsed) {
     // Files from before 1.8.1 have nothing for the library, so they don't need to know what's in it.
     const account = parsed.library ? await window.Firebase.loadLibrary(uid) : { schemes: [], machines: [], exercises: {}, colors: {}, certain: true };
     if (state.user?.uid !== uid) return;
-    plan = transfer.planImport(parsed, account, () => crypto.randomUUID());
+    plan = transfer.planImport(parsed, account, PROGRAM, () => crypto.randomUUID());
   } catch (err) {
     console.error('Import failed', err);
     alert('Import failed, and nothing was changed. Please try again.');
@@ -2950,7 +2962,8 @@ function importPreviewHtml(name, { added, same, copied, broken, left }, countTex
       ${part('New', added)}
       ${part('Added as a copy', copied, "Yours has changed since this file was made. Yours stays as it is, and the new profile uses the file's version.")}
       ${part('Already in your account', same)}
-      ${broken ? `<p class="note">${broken} connection${broken === 1 ? '' : 's'} can't be restored, because the progression or machine isn't in the file.</p>` : ''}
+      ${broken.length ? `<h2>Not in the file</h2><p class="note">Deleted before the file was made, or left out of it. These exercises follow the profile's own workouts, and their logged sets are kept.</p>
+        <ul>${broken.map(({ exercise, kind }) => `<li>${escapeHtml(exercise)} <span class="note">${kind === 'machine' ? 'Machine' : 'Progression'}</span></li>`).join('')}</ul>` : ''}
       ${left ? "<p class=\"note\">Anvil can't reach your account right now, so left/right choices and notes for exercises aren't imported. Connect to the internet first to include them.</p>" : ''}
     </div>
     <button id="confirm-import" class="btn btn-primary btn-block mt-4">Import</button>`;

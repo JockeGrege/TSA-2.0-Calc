@@ -42,7 +42,7 @@ test('the file has the connections and everything they point to, and nothing the
   assert.deepEqual(file.library.machines[0], cable);
   assert.deepEqual(file.library.exercises, { 'ex-back-pressure': { name: 'Back Pressure', sides: 'each', note: 'elbow in' } });
   assert.deepEqual(file.library.colors, { 'scheme-x': 'blue' });
-  assert.deepEqual(missing, { schemes: 0, machines: 0 });
+  assert.deepEqual(missing, []);
 });
 
 test("settings of the original program's exercises are in the file too", () => {
@@ -56,10 +56,14 @@ test('the share link and email addresses are never in the file', () => {
   assert.doesNotMatch(JSON.stringify(build(armProfile()).file), /secret-code|coach@example|updatedAt/);
 });
 
-test('what cannot be found is counted, but a progression of the original program is not missing', () => {
+test('what is missing is named by its exercise, only for exercises in the profile', () => {
   const p = armProfile();
-  p.links.rising = { schemeId: originalLibrary(program).schemes[0].id };
-  assert.deepEqual(build(p, { ...account(), schemes: [], machines: [machine('cable')] }).missing, { schemes: 1, machines: 1 });
+  p.links['ex-rising'] = { schemeId: originalLibrary(program).schemes[0].id }; // part of the program, so never missing
+  p.links['ex-gone'] = { schemeId: 'deleted' }; // an exercise that was taken out
+  p.machines.Gone = 'deleted';
+  assert.deepEqual(build(p, { ...account(), schemes: [], machines: [] }).missing, [
+    { exercise: 'Back Pressure', kind: 'progression' }, { exercise: 'Back Pressure', kind: 'machine' }, { exercise: 'Rising', kind: 'machine' } // Rising: in a logged set
+  ]);
 });
 
 // The export once missed every field that was added after it was written.
@@ -101,11 +105,13 @@ test('a profile that is not open is exported in full, also an old one without th
   assert.ok(file.plateSettings); // an import asks for it
 });
 
-test('with something missing it asks first, and no means no file', async () => {
+test('with something missing it says what and asks first, and no means no file', async () => {
   let question = '';
-  const { file } = await exported('a', { profiles: { a: armProfile() }, machines: [], confirm: (text) => { question = text; return false; } });
-  assert.match(question, /2 machines that can't be found/);
-  assert.equal(file, null);
+  const options = { profiles: { a: armProfile() }, schemes: [], confirm: (text) => { question = text; return false; } };
+  assert.equal((await exported('a', options)).file, null);
+  assert.match(question, /have been deleted[^]*• Back Pressure: its progression\n/);
+  await exported('a', { ...options, online: false });
+  assert.match(question, /aren't on this device[^]*connect to the internet/);
 });
 
 // ========== IMPORT ==========
@@ -120,7 +126,7 @@ const afterImport = (plan, before = empty()) => ({
 
 test('into an empty account and out again gives the same file', () => {
   const first = file();
-  const plan = planImport(first, empty(), ids());
+  const plan = planImport(first, empty(), program, ids());
   const again = JSON.parse(JSON.stringify(buildExport({ ...first, ...plan.profile }, 'AW', afterImport(plan), program, 'now').file));
   first.library.schemes = first.library.schemes.map(cleanScheme);
   first.library.colors = { ...first.library.colors, 'own-1': 'blue' }; // it showed the colour of the one it started as
@@ -130,7 +136,7 @@ test('into an empty account and out again gives the same file', () => {
 });
 
 test('into the account it came from adds nothing to the library', () => {
-  const plan = planImport(file(), full(), ids());
+  const plan = planImport(file(), full(), program, ids());
   assert.deepEqual(plan.library, { schemes: [], machines: [], exercises: {}, colors: {} });
   assert.deepEqual(plan.report.same, { schemes: ['own-1'], machines: ['cable', 'old-gym'] });
 });
@@ -140,7 +146,7 @@ test('what changed since becomes a copy, and the new profile points to it everyw
   mine.machines[0].readings[0].real = 9;
   mine.schemes[0].weeks[0].sessions[0].groups[0].sets = 5;
   const untouched = structuredClone(mine);
-  const { profile: p, library, report } = planImport(file(), mine, ids());
+  const { profile: p, library, report } = planImport(file(), mine, program, ids());
   assert.deepEqual(mine, untouched);
   const [s] = library.schemes;
   const [m] = library.machines;
@@ -159,7 +165,7 @@ test('what changed since becomes a copy, and the new profile points to it everyw
   assert.equal(p.logs['1-0-1'].sets[0].machine, 'old-gym');
   assert.deepEqual(report.copied, { schemes: ['own-1 (imported)'], machines: ['cable (imported)'] });
 
-  const second = planImport(file(), afterImport({ library }, mine), ids());
+  const second = planImport(file(), afterImport({ library }, mine), program, ids());
   assert.deepEqual(second.library.schemes.concat(second.library.machines), [], 'importing the same file again uses the copies');
   assert.equal(second.profile.machines['Back Pressure'], m.id);
 });
@@ -169,13 +175,13 @@ test('settings for every profile are only filled in where there are none', () =>
   f.library.exercises = { 'ex-back-pressure': { name: 'Back Pressure', sides: 'each', note: 'from the file' } };
   const mine = full();
   mine.exercises = { 'ex-back-pressure': { name: 'Back Pressure', sides: 'both', note: '' } };
-  assert.deepEqual(planImport(f, mine, ids()).library.exercises, { 'ex-back-pressure': { name: 'Back Pressure', note: 'from the file' } });
+  assert.deepEqual(planImport(f, mine, program, ids()).library.exercises, { 'ex-back-pressure': { name: 'Back Pressure', note: 'from the file' } });
 });
 
 test('when the device may not know everything, nothing gets an id that could be taken', () => {
   const f = file();
   f.library.exercises = { 'ex-back-pressure': { name: 'Back Pressure', sides: 'each' } };
-  const { library, profile: p, report } = planImport(f, { ...empty(), certain: false }, ids());
+  const { library, profile: p, report } = planImport(f, { ...empty(), certain: false }, program, ids());
   assert.deepEqual([...library.schemes, ...library.machines].map((x) => x.id), ['new-1', 'new-2', 'new-3']);
   assert.equal(p.links['ex-back-pressure'].schemeId, 'new-1');
   assert.deepEqual(library.exercises, {});
@@ -187,10 +193,10 @@ test('a connection to something that is nowhere is left out and counted', () => 
   f.library.schemes = [];
   f.library.machines = [];
   f.links['ex-rising'] = { schemeId: originalLibrary(program).schemes[0].id };
-  const { profile: p, report } = planImport(f, empty(), ids());
+  const { profile: p, report } = planImport(f, empty(), program, ids());
   assert.deepEqual(Object.keys(p.links), ['ex-rising']);
   assert.deepEqual(p.machines, {});
-  assert.equal(report.broken, 2);
+  assert.deepEqual(report.broken, [{ exercise: 'Back Pressure', kind: 'progression' }, { exercise: 'Back Pressure', kind: 'machine' }, { exercise: 'Rising', kind: 'machine' }]);
 });
 
 test("a file can't bring in anything the app wouldn't make", () => {
@@ -204,13 +210,13 @@ test("a file can't bring in anything the app wouldn't make", () => {
   f.boardLayout = { [bad]: { x: 1, y: 1 }, 'ex-back-pressure': { x: bad, y: 1 }, 'ex-ok': { x: 1, y: 2, z: bad } };
   f.links['ex-back-pressure'].own = { [bad]: {}, '1-0-0': { kind: { base: bad, own: bad }, [bad]: { base: 1, own: 1 } } };
   f.links['ex-rising'] = null;
-  const { library, profile: p } = planImport(f, empty(), ids());
+  const { library, profile: p } = planImport(f, empty(), program, ids());
   const { logs, ...connections } = p;
   assert.doesNotMatch(JSON.stringify([library, connections]), /onerror/);
   assert.ok([...library.schemes, ...library.machines].every((x) => /^(own-1|cable|new-\d)$/.test(x.id)));
   assert.deepEqual(library.schemes[0].weeks, [{ week: 1, sessions: [{ day: 1, groups: [{ kind: 'work', sets: null, reps: null, rpe: null }] }] }]);
   assert.deepEqual(p.boardLayout, { 'new-1': { x: 1, y: 1 }, 'ex-ok': { x: 1, y: 2 } }); // new-1: the progression that had the bad id
-  for (const library of [null, [], 'x', { schemes: 'x', machines: {}, exercises: [], colors: 3 }]) planImport({ ...f, library, links: 'x', machines: [], boardLayout: 1, logs: { a: null, b: { sets: 'x' } } }, empty(), ids());
+  for (const library of [null, [], 'x', { schemes: 'x', machines: {}, exercises: [], colors: 3 }]) planImport({ ...f, library, links: 'x', machines: [], boardLayout: 1, logs: { a: null, b: { sets: 'x' } } }, empty(), program, ids());
 });
 
 test('importing in the app: shown first, then the whole profile with its connections', async () => {
