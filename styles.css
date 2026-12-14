@@ -982,6 +982,13 @@ input.rpe-red {
   color: var(--text);
 }
 
+.program-table .col-logged div { line-height: 1.7; }
+.program-table .col-logged small { margin-left: 6px; color: var(--text-muted); }
+
+.logged-sets { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; color: var(--text-muted); font-size: 0.9rem; }
+.logged-sets .is-best { color: var(--text); font-weight: 600; }
+.logged-sets span { margin-left: 6px; color: var(--green); font-size: 0.8rem; }
+
 .program-table .col-logged {
   background: rgba(74, 222, 128, 0.08);
 }
@@ -1200,6 +1207,7 @@ input.rpe-red {
 .set-head span:first-child { text-align: left; }
 .set-number { align-self: start; line-height: 44px; color: var(--text-muted); font-family: var(--mono); font-size: 0.85rem; }
 .set-row input { height: 44px; padding: 0 2px; font-size: 1rem; text-align: center; }
+.set-row .log-readonly-value { padding-inline: 2px; }
 .set-row input::placeholder { color: var(--text-dim); }
 .set-row small { display: block; color: var(--text-muted); font-size: 0.72rem; text-align: center; }
 .set-row small:empty { display: none; }

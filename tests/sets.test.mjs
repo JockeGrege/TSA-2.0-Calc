@@ -213,3 +213,26 @@ test('added rows are forgotten when the day is reset', async () => {
   app.setExercises(1, 0, [line('Back Pressure', { sets: '2' })]);
   assert.equal(app.rowCount(1, 0, 0), 2);
 });
+
+test('progress: the best of all sets, with the weaker arm, also after an older log', async () => {
+  const { app, state } = await start({ lines: [line('Rise (left arm first)', { trackedId: 'rise' })] });
+  state.trackedLifts = { rise: { label: 'Rise', color: '#fff' } };
+  state.logs['1-0-0'] = { sets: [{ weightUsed: '20', repsDone: '12', right: '6', done: true }, { weightUsed: '20', repsDone: '9', right: '9', done: true }, { weightUsed: '90', repsDone: '9', right: '9' }] };
+  const point = app.computeLiftProgress('rise')[1];
+  assert.equal(point.set, 1);
+  assert.equal(point.value, app.estimate1RM(20, 9, null));
+  state.logs['1-0-0'] = { weightUsed: '20', repsDone: '8', rpe: '8' };
+  assert.equal(app.computeLiftProgress('rise')[1].value, app.estimate1RM(20, 8, 8));
+});
+
+test('the program table: every set, a line for each weight, and nothing raw from a file', async () => {
+  const { app } = await start();
+  const set = (weightUsed, repsDone, more = {}) => ({ weightUsed, repsDone, done: true, ...more });
+  const lines = (sets) => plain(app.loggedLines(sets)).map((l) => Object.values(l).join(' | ').replace(/<small>/g, ' ').replace(/<[^>]+>/g, ''));
+  assert.deepEqual(lines([set('40', '8', { rpe: '7' }), set('40', '6', { rpe: '8' }), set('35', '8')]), ['40 | 8, 6 | 7 8', '35 | 8 | —']);
+  assert.deepEqual(lines([set('20', '11', { right: '9', hold: '10' }), { weightUsed: '25' }]), ['20 | 11/9 hold 10 s | —']);
+  assert.deepEqual(lines([{ weightUsed: '25' }]), ['25 | — | —']);
+  assert.deepEqual(lines([]), []);
+  const bad = '<img src=x>';
+  assert.doesNotMatch(JSON.stringify(app.loggedLines([set(bad, bad, { right: bad, hold: bad, rpe: bad })])) + app.loggedSetHtml(set(bad, bad, { right: bad, hold: bad, rpe: bad })), /<img/);
+});

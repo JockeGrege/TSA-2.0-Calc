@@ -442,12 +442,12 @@ function computeLiftProgress(key) {
       getExercises(week, dayIdx).forEach((ex, exIdx) => {
         const matches = isTracked ? ex.trackedId === key : (isMainLiftExercise(ex) && ex.lift === key);
         if (!matches) return;
-        const log = state.logs[getLogKey(week, dayIdx, exIdx)];
-        if (!log) return;
-        const e1rm = estimate1RM(loggedRealKg(log), log.repsDone, log.rpe);
-        if (e1rm != null && (best == null || e1rm > best.value)) {
-          best = { value: e1rm, dayIdx, exIdx, log };
-        }
+        loggedSets(getLogKey(week, dayIdx, exIdx)).forEach((log, set) => {
+          const e1rm = log.done ? setStrength(log) : null;
+          if (e1rm != null && (best == null || e1rm > best.value)) {
+            best = { value: e1rm, dayIdx, exIdx, set, log };
+          }
+        });
       });
     });
     points[week] = best;
@@ -668,10 +668,11 @@ function showProgressPointDetail(key, week) {
   } else {
     const day = PROGRAM[String(week)]?.days[point.dayIdx];
     const dayName = day ? day.name : `Day ${point.dayIdx + 1}`;
-    const log = point.log || {};
+    const sets = loggedSets(getLogKey(week, point.dayIdx, point.exIdx));
+    const lines = sets.map((s, i) => (s.done ? `<li class="${i === point.set ? 'is-best' : ''}">Set ${i + 1}: ${loggedSetHtml(s)}${i === point.set && sets.length > 1 ? ' <span>best</span>' : ''}</li>` : ''));
     body = `
       <div class="form-group"><label>Day</label><p class="log-readonly-value">${dayName} (Week ${week})</p></div>
-      <div class="form-group"><label>Logged</label><p class="log-readonly-value">${loggedWeightHtml(log)} × ${escapeHtml(log.repsDone || '—')}${log.rpe ? ` @RPE ${escapeHtml(log.rpe)}` : ''}</p></div>
+      <div class="form-group"><label>Logged</label><ul class="logged-sets">${lines.join('')}</ul></div>
       <div class="form-group"><label>Estimated 1RM</label><p class="log-readonly-value">${point.value}</p></div>
       <button class="btn btn-primary btn-block mt-4" onclick="closeModal();goToWeekDay(${week}, ${point.dayIdx});">Go to Day</button>
     `;
@@ -789,7 +790,7 @@ function renderProgress() {
   mainEl.innerHTML = `
     ${filterPills}
     <div class="card">${renderProgressChart(candidates, seriesByKey)}</div>
-    <p class="note">Each point is your best estimated 1RM logged that week from working sets for that lift. "Start" is your Setup baseline (main lifts only). Weeks with nothing logged are skipped, not interpolated. Tap a point for details, or a legend entry to hide/show it.</p>
+    <p class="note">Each point is the best estimated 1RM of all sets you did that week for that lift. Where you log each arm, the weaker one counts. "Start" is your Setup baseline (main lifts only). Weeks with nothing logged are skipped, not interpolated. Tap a point for details, or a legend entry to hide/show it.</p>
     <p class="note">Estimated 1RM is calculated from the logged weight, reps, and RPE using the official TSA RPE-to-percentage chart when RPE is given, or a Brzycki-style formula when it isn't — the same method used for the Setup screen's e1RM and every load calculation in the program.</p>
     ${manageLink ? `<div class="mt-2">${manageLink}</div>` : ''}
   `;
@@ -1176,12 +1177,33 @@ function renderWeek() {
   mainEl.innerHTML = html;
 }
 
+// For the table: a line for every weight, with the reps of each set at it: "40 | 8, 8, 6 | 7, 8". Two arms: "11/9".
+function loggedLines(sets) {
+  const done = sets.filter((s) => s.done);
+  const lines = [];
+  (done.length ? done : sets.filter((s) => s.weightUsed || s.rpe)).forEach((s) => {
+    const weight = loggedWeightHtml(s);
+    if (lines.at(-1)?.weight !== weight) lines.push({ weight, sets: [] });
+    lines.at(-1).sets.push(s);
+  });
+  return lines.map(({ weight, sets: at }) => {
+    const holds = at.some((s) => s.hold) ? `<small>hold ${at.map((s) => escapeHtml(s.hold || '—')).join(', ')} s</small>` : '';
+    const rpes = [...new Set(at.map((s) => s.rpe).filter(Boolean))];
+    return {
+      weight,
+      reps: `${at.map(repsHtml).join(', ')}${holds}`,
+      rpe: rpes.map((rpe) => `<span class="badge ${rpeColorClass(rpe)}">${escapeHtml(rpe)}</span>`).join(' ') || '—'
+    };
+  });
+}
+
 function renderTableViewDayTable(week, dayIdx, day) {
   let rows = '';
   getExercises(week, dayIdx).forEach((ex, exIdx) => {
     const isMain = ex.lift && (ex.type === 'percentage' || (ex.type === 'rpe' && (ex.name.toLowerCase().includes('squat') || ex.name.toLowerCase().includes('bench') || ex.name.toLowerCase().includes('deadlift'))));
     const load = (ex.type === 'percentage' && ex.percent != null && ex.lift) ? calcLoad(ex.percent, ex.lift) : null;
-    const log = state.logs[getLogKey(week, dayIdx, exIdx)] || {};
+    const logged = loggedLines(loggedSets(getLogKey(week, dayIdx, exIdx)));
+    const cell = (part) => logged.map((l) => `<div>${l[part]}</div>`).join('') || '—';
     rows += `
       <tr class="${isMain ? 'main-lift-row' : ''}">
         <td class="col-exercise">${escapeHtml(ex.name)}</td>
@@ -1189,9 +1211,9 @@ function renderTableViewDayTable(week, dayIdx, day) {
         <td>${escapeHtml(ex.reps || '—')}</td>
         <td>${escapeHtml(ex.intensity || '—')}</td>
         <td>${load ?? escapeHtml(ex.targetKg ?? '—')}</td>
-        <td class="col-logged">${loggedWeightHtml(log)}</td>
-        <td class="col-logged">${escapeHtml(log.repsDone || '—')}</td>
-        <td class="col-logged">${log.rpe ? `<span class="badge ${rpeColorClass(log.rpe)}">${escapeHtml(log.rpe)}</span>` : '—'}</td>
+        <td class="col-logged">${cell('weight')}</td>
+        <td class="col-logged">${cell('reps')}</td>
+        <td class="col-logged">${cell('rpe')}</td>
       </tr>
     `;
   });
@@ -3432,6 +3454,14 @@ function loggedRealKg(log) {
 function loggedWeightHtml(log) {
   const real = log.machine ? loggedRealKg(log) : null;
   return (log.weightUsed ? withPlates(log) : '—') + (real != null && Number(real) !== Number(log.weightUsed) ? ` (${escapeHtml(real)} real)` : '');
+}
+
+const repsHtml = (s) => escapeHtml(s.right ? `${s.repsDone || '—'}/${s.right}` : s.repsDone || '—');
+
+// "40 (28.6 real) × 8 + 10 s hold @RPE 7". Two arms: "× 11 left, 9 right".
+function loggedSetHtml(s) {
+  const reps = s.right ? `${escapeHtml(s.repsDone || '—')} left, ${escapeHtml(s.right)} right` : repsHtml(s);
+  return `${loggedWeightHtml(s)} × ${reps}${s.hold ? ` + ${escapeHtml(s.hold)} s hold` : ''}${s.rpe ? ` @RPE ${escapeHtml(s.rpe)}` : ''}`;
 }
 
 // Below the log's fields: "40 kg on STC Cable machine = 28.6 kg real".
