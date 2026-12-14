@@ -2903,13 +2903,57 @@ async function importParsedProfile(parsed) {
     name = `${name} (${n})`;
   }
 
+  let transfer;
+  let plan;
   try {
-    await window.Firebase.createProfile(state.user.uid, name, seed);
-    await refreshProfilesAndToast(`Imported as "${name}"`);
+    const { uid } = state.user;
+    transfer = await import('./transfer.js');
+    if (transfer.isFromNewerApp(parsed)) {
+      alert('That file was made by a newer version of Anvil. Update this one first, then import it.');
+      return;
+    }
+    // Files from before 1.8.1 have nothing for the library, so they don't need to know what's in it.
+    const account = parsed.library ? await window.Firebase.loadLibrary(uid) : { schemes: [], machines: [], exercises: {}, colors: {}, certain: true };
+    if (state.user?.uid !== uid) return;
+    plan = transfer.planImport(parsed, account, () => crypto.randomUUID());
   } catch (err) {
     console.error('Import failed', err);
-    alert('Import failed. Please try again.');
+    alert('Import failed, and nothing was changed. Please try again.');
+    return;
   }
+
+  const save = async () => {
+    try {
+      await window.Firebase.importProfile(state.user.uid, name, { ...seed, ...plan.profile }, plan.library);
+      await refreshProfilesAndToast(`Imported as "${name}"`);
+    } catch (err) {
+      console.error('Import failed', err);
+      alert('Import failed. Please try again.');
+    }
+  };
+  if (!parsed.library) return save();
+  beginInfoModal({ mode: 'import' }, 'Import profile?');
+  document.getElementById('modal-body').innerHTML = importPreviewHtml(name, plan.report, transfer.countText);
+  document.getElementById('confirm-import').onclick = () => { closeModal(); save(); };
+  openModalOverlay();
+}
+
+function importPreviewHtml(name, { added, same, copied, broken, left }, countText) {
+  const part = (title, { schemes, machines }, note = '') => {
+    if (!schemes.length && !machines.length) return '';
+    const items = [...schemes.map((s) => [s, 'Progression']), ...machines.map((m) => [m || 'Machine without a name', 'Machine'])];
+    return `<h2>${title}: ${countText({ schemes: schemes.length, machines: machines.length })}</h2>${note && `<p class="note">${note}</p>`}
+      <ul>${items.map(([item, kind]) => `<li>${escapeHtml(item)} <span class="note">${kind}</span></li>`).join('')}</ul>`;
+  };
+  return `<p>Adds a new profile, <strong>${escapeHtml(name)}</strong>. Nothing you already have is changed.</p>
+    <div class="import-preview">
+      ${part('New', added)}
+      ${part('Added as a copy', copied, "Yours has changed since this file was made. Yours stays as it is, and the new profile uses the file's version.")}
+      ${part('Already in your account', same)}
+      ${broken ? `<p class="note">${broken} connection${broken === 1 ? '' : 's'} can't be restored, because the progression or machine isn't in the file.</p>` : ''}
+      ${left ? "<p class=\"note\">Anvil can't reach your account right now, so left/right choices and notes for exercises aren't imported. Connect to the internet first to include them.</p>" : ''}
+    </div>
+    <button id="confirm-import" class="btn btn-primary btn-block mt-4">Import</button>`;
 }
 
 async function resetProfileHandler(profileId) {

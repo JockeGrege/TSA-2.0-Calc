@@ -1536,6 +1536,11 @@ input.rpe-red {
 .workout-changes li span:first-child { flex: none; width: 104px; color: var(--text-muted); }
 .workout-changes s { color: var(--text-muted); }
 
+.import-preview h2 { margin: 20px 0 4px; font-size: 1rem; }
+.import-preview ul { list-style: none; margin: 4px 0 0; padding: 0; }
+.import-preview li { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; padding: 6px 0; border-top: 1px solid var(--border); font-size: 0.9rem; }
+.import-preview li .note { flex: none; }
+
 /* Edit Exercise: what's rarely changed */
 #edit-progression .board-entry { margin-bottom: 16px; }
 .form-more { border-top: 1px solid var(--border); }
