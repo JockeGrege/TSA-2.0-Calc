@@ -3235,6 +3235,10 @@ function sanitizeRPEValue(value) {
   return String(Math.min(10, Math.max(1, num)));
 }
 
+function fillHoldAndRpe(entry, grey) {
+  for (const field of ['hold', 'rpe']) if (!entry[field] && grey[field]) entry[field] = grey[field];
+}
+
 // set: which one, counted from 0.
 function saveLog(week, dayIdx, exIdx, field, value, set = 0) {
   let sanitized;
@@ -3252,11 +3256,14 @@ function saveLog(week, dayIdx, exIdx, field, value, set = 0) {
   } else {
     entry[field] = sanitized;
   }
-  // The reps say that the set is done, at the weight shown in grey if none was typed.
+  // The reps say that the set is done, and then what's in grey is taken over, as with the tick. Not again after that, so a field
+  // can be emptied.
   if (field === 'repsDone' || field === 'right') {
+    const wasDone = entry.done;
     entry.done = !!entry.repsDone && (!isEachSide(exercises[exIdx]) || !!entry.right);
     const grey = greyFor(week, dayIdx, exIdx, set);
     if (entry.done && !entry.weightUsed && grey.weightUsed) Object.assign(entry, weightOnMachine(exercises[exIdx], grey.weightUsed, grey.plates));
+    if (entry.done && !wasDone) fillHoldAndRpe(entry, grey);
   }
   putEntry(key, set, entry);
   return sanitized;
@@ -3434,7 +3441,7 @@ function tickSet(button) {
     if (!entry.weightUsed && grey.weightUsed) Object.assign(entry, weightOnMachine(getExercises(week, dayIdx)[exIdx], grey.weightUsed, grey.plates));
     entry.repsDone ||= grey.repsDone;
     if (isEachSide(getExercises(week, dayIdx)[exIdx])) entry.right ||= grey.right || entry.repsDone;
-    for (const field of ['hold', 'rpe']) entry[field] ||= grey[field];
+    fillHoldAndRpe(entry, grey);
   }
   if (entry.done && !entry.repsDone && plannedSets(getExercises(week, dayIdx)[exIdx]).total) { // the total is reached, so there's nothing to suggest
     button.closest('.set-row').querySelector('[data-field="repsDone"]').focus();
