@@ -24,22 +24,27 @@ function plannedSets(ex) {
 // The sets of a log, where one from before there were sets counts as every planned set done the same.
 // Towards a total its reps are the whole day's, so they're one set. The log itself isn't changed.
 function setsFrom(log, plan, eachSide, strength) {
-  const line = Object.fromEntries(SET_SUMMARY.filter((f) => log?.[f]).map((f) => [f, log[f]]));
+  const line = Object.fromEntries(SET_SUMMARY.filter((f) => log?.[f] != null && log[f] !== '').map((f) => [f, log[f]]));
   const sets = isOneLine(log)
     ? Array.from({ length: plan.total ? 1 : plan.sets ?? 1 }, () => ({ ...line, ...(line.repsDone ? { done: true } : {}) }))
-    : withOlderEdit(setsOf(log), line, strength);
+    : ['weightUsed', 'repsDone', 'rpe'].some((f) => f in (log ?? {})) ? withOlderEdit(setsOf(log), line, strength) : setsOf(log);
   // Done before each arm was logged on its own: both did the same.
   return eachSide ? sets.map((s) => (s.done && s.repsDone && !s.right ? { ...s, right: s.repsDone } : s)) : sets;
 }
 
 // An app from before there were sets only changes the fields beside them. When they match no set that's done, it did:
 // what it wrote belongs to the best set.
+// line: those fields, without the empty ones. Only what it changed is taken over, as it doesn't know about two arms or holds.
 function withOlderEdit(sets, line, strength) {
-  const same = (s) => s.done && SET_SUMMARY.every((f) => String((f === 'repsDone' ? setReps(s) : s[f]) ?? '') === String(line[f] ?? ''));
-  if (!Object.keys(line).length || !sets.length || sets.some(same)) return sets;
-  const best = Math.max(0, sets.indexOf(bestSet(sets, strength)));
-  const { hold, right } = sets[best];
-  return sets.with(best, { ...line, ...(hold ? { hold } : {}), ...(line.repsDone ? { done: true, ...(right ? { right: line.repsDone } : {}) } : {}) });
+  const text = (value) => String(value ?? '');
+  const sameReps = (s) => text(setReps(s)) === text(line.repsDone);
+  if (!sets.length || sets.some((s) => s.done && sameReps(s) && SET_SUMMARY.every((f) => f === 'repsDone' || text(s[f]) === text(line[f])))) return sets;
+  const best = bestSet(sets, strength);
+  if (!best) return sets.with(0, { ...sets[0], ...line, ...(line.repsDone ? { done: true } : {}) }); // it showed empty fields
+  const { repsDone, right, done, hold } = best;
+  const reps = sameReps(best) ? { repsDone, right, done } : line.repsDone ? { repsDone: line.repsDone, right: right && line.repsDone, done } : {};
+  const changed = { ...line, repsDone: undefined, ...reps, hold };
+  return sets.with(sets.indexOf(best), Object.fromEntries(Object.entries(changed).filter(([, v]) => v != null)));
 }
 
 // With two arms, the weaker one decides what the set was worth.

@@ -109,16 +109,19 @@ test('the choice for an exercise goes before what its name says, and is kept und
 
 const rowsOn = (app, ex = 0) => app.setsHtml(1, 0, ex, app.getExercises(1, 0)).match(/data-set=/g).length;
 
-test('a total for the day: one row, the person adds and removes the rest, down to one', async () => {
+test('a total for the day: the next row when a set is done, and it can be removed', async () => {
   const { app, state } = await start({ lines: [line('Pull-ups', { sets: '', reps: '20', targetKg: null })] });
   app.goToWeekDay(1, 0);
   const grey = (set) => app.greyFor(1, 0, 0, set).repsDone;
   assert.equal(rowsOn(app), 1);
   assert.equal(grey(0), '20');
   app.saveLog(1, 0, 0, 'repsDone', '11', 0);
+  app.goToWeekDay(1, 0); // opened again: what's left is there to fill in
   assert.equal(rowsOn(app), 1);
-  app.addSet(1, 0, 0);
+  app.goHome();
+  assert.equal(rowsOn(app), 2);
   assert.equal(grey(1), '9');
+  app.goToWeekDay(1, 0);
   app.addSet(1, 0, 0);
   assert.deepEqual([grey(1), grey(2)], ['5', '4']);
   app.saveLog(1, 0, 0, 'repsDone', '9', 1);
@@ -178,7 +181,7 @@ test('both arms turned on later: a set that was done stays done', async () => {
 
 test('odd numbers of sets from a file do not freeze or hide anything', async () => {
   const { app } = await start({ lines: [line('A', { sets: '-2' }), line('B', { sets: '1e9999' }), line('C', { sets: '99999999' })], logs: { '1-0-0': { weightUsed: '100', repsDone: '5' }, '1-0-1': { sets: Array(30000).fill({}) } } });
-  assert.equal(rowsOn(app, 0), 1);
+  assert.equal(rowsOn(app, 0), 2); // a total of 8, 5 done
   assert.equal(app.loggedSets('1-0-0')[0].weightUsed, '100');
   assert.equal(rowsOn(app, 1), 50);
   assert.equal(rowsOn(app, 2), 30);
@@ -188,4 +191,25 @@ test('only the right arm filled in: kept, and no number made up for the left', a
   const { app, state } = await start({ lines: [line('AW Rising (left arm first)')] });
   app.saveLog(1, 0, 0, 'right', '9', 0);
   assert.deepEqual(plain(state.logs['1-0-0']), { sets: [{ right: '9' }] });
+});
+
+test('a change made by an older app only touches what it changed', async () => {
+  const { app, state } = await start({ lines: [line('Rise (left arm first)')] });
+  const read = (log) => { state.logs['1-0-0'] = log; return plain(app.loggedSets('1-0-0')); };
+  const arms = { weightUsed: '20', repsDone: '11', right: '9', hold: '10', done: true };
+  assert.deepEqual(read({ weightUsed: '20', repsDone: '9', rpe: '8', sets: [arms] }), [{ ...arms, rpe: '8' }]);
+  assert.deepEqual(read({ weightUsed: '20', repsDone: '7', sets: [arms] }), [{ ...arms, repsDone: '7', right: '7' }]);
+  assert.deepEqual(read({ weightUsed: '', repsDone: '', rpe: '', sets: [arms] }), [{ hold: '10' }]);
+  assert.deepEqual(read({ repsDone: '8', sets: [{ weightUsed: '40', hold: '12' }] }), [{ weightUsed: '40', hold: '12', repsDone: '8', done: true, right: '8' }]);
+  const zero = { ...arms, weightUsed: '0', machine: 'x', realKg: 0 };
+  assert.deepEqual(read({ weightUsed: '0', repsDone: '9', machine: 'x', realKg: 0, sets: [zero] }), [zero]);
+});
+
+test('added rows are forgotten when the day is reset', async () => {
+  const { app } = await start();
+  app.goToWeekDay(1, 0);
+  app.addSet(1, 0, 0);
+  assert.equal(app.rowCount(1, 0, 0), 4);
+  app.setExercises(1, 0, [line('Back Pressure', { sets: '2' })]);
+  assert.equal(app.rowCount(1, 0, 0), 2);
 });

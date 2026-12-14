@@ -400,7 +400,7 @@ function getExercises(week, dayIdx) {
 function setExercises(week, dayIdx, exercises) {
   const key = `${week}-${dayIdx}`;
   state.customExercises[key] = exercises;
-  [activeSets, shownRows].forEach((of) => Object.keys(of).filter((k) => k.startsWith(`${key}-`)).forEach((k) => { delete of[k]; }));
+  forgetRows(`${key}-`);
   saveState();
 }
 
@@ -884,7 +884,7 @@ function showToast(msg, duration = 2000, action = null) {
 function render() {
   if (state.view !== 'day') {
     platesOpen = null;
-    [activeSets, shownRows].forEach((of) => Object.keys(of).forEach((key) => { delete of[key]; }));
+    forgetRows();
   }
   if (!state.authReady) {
     btnBack.classList.add('hidden');
@@ -3208,12 +3208,25 @@ function shownSet(key) {
   return activeSets[key] ?? Math.max(0, loggedSets(key).findLastIndex((s) => s.weightUsed));
 }
 
-// Without a number of sets there's one row to start with; the person adds the rest.
+// Without a number of sets there's one row to start with, and the next one comes when that's done.
 const plannedRows = (week, dayIdx, exIdx) => plannedSets(getExercises(week, dayIdx)[exIdx]).sets ?? 1;
+
+// For the logs whose key starts like this: the cards are drawn as if they're opened for the first time.
+function forgetRows(prefix = '') {
+  [activeSets, shownRows].forEach((of) => Object.keys(of).filter((key) => key.startsWith(prefix)).forEach((key) => { delete of[key]; }));
+}
+
+// Every set is done, but the total for the day isn't reached yet.
+function needsNextSet(week, dayIdx, exIdx) {
+  const { total } = plannedSets(getExercises(week, dayIdx)[exIdx]);
+  const sets = loggedSets(getLogKey(week, dayIdx, exIdx));
+  return !!total && !state.readOnly && sets.length > 0 && sets.every((s) => s.done) && repsSoFar(sets) < total;
+}
 
 function rowCount(week, dayIdx, exIdx) {
   const key = getLogKey(week, dayIdx, exIdx);
-  return Math.max(plannedRows(week, dayIdx, exIdx), loggedSets(key).length, shownRows[key] ?? 0);
+  const logged = loggedSets(key).length;
+  return Math.max(plannedRows(week, dayIdx, exIdx), logged, shownRows[key] ?? (needsNextSet(week, dayIdx, exIdx) ? logged + 1 : 0));
 }
 
 // The target as it's set on the machine or bar, and the planned reps, hold and RPE.
@@ -3250,7 +3263,9 @@ function setFields(ex, sets) {
 function setsHtml(week, dayIdx, exIdx, exercises) {
   const key = getLogKey(week, dayIdx, exIdx);
   const fields = setFields(exercises[exIdx], loggedSets(key));
-  const rows = Array.from({ length: rowCount(week, dayIdx, exIdx) }, (_, i) => setRowHtml(week, dayIdx, exIdx, i, fields));
+  const count = rowCount(week, dayIdx, exIdx);
+  if (plannedSets(exercises[exIdx]).total) shownRows[key] = count; // from now on only a set that's done, or the buttons, change it
+  const rows = Array.from({ length: count }, (_, i) => setRowHtml(week, dayIdx, exIdx, i, fields));
   return `<div class="log-sets" id="sets-${key}" data-at="${key}" style="--fields:${fields.length}">
       <div class="set-row set-head"><span>Set</span>${fields.map(([, label]) => `<span>${label}</span>`).join('')}<span></span></div>${rows.join('')}</div>`;
 }
@@ -3267,7 +3282,7 @@ function setRowHtml(week, dayIdx, exIdx, set, fields) {
       : `<div><input type="text" inputmode="${mode}" data-field="${field}" class="${color}" value="${value}" placeholder="${escapeHtml(grey[field] || '—')}" aria-label="${name}, ${label}" autocomplete="off"
           onfocus="setFocused(this)" oninput="setTyped(this)" onchange="setChanged(this)" />${plates}</div>`;
   });
-  const tick = state.readOnly ? '<span></span>' : `<button class="set-tick" aria-pressed="${!!entry.done}" aria-label="${name} done" onpointerdown="this.was = this.ariaPressed" onclick="tickSet(this)">${TICK_ICON}</button>`;
+  const tick = state.readOnly ? '<span></span>' : `<button class="set-tick" aria-pressed="${!!entry.done}" aria-label="${name} done" onpointerdown="this.was = this.ariaPressed" onkeydown="this.was = null" onclick="tickSet(this)">${TICK_ICON}</button>`;
   return `<div class="set-row ${entry.done ? 'is-done' : ''}" data-set="${set}"><span class="set-number">${set + 1}</span>${cells.join('')}${tick}</div>`;
 }
 
@@ -3308,6 +3323,7 @@ function setChanged(input) {
   const [week, dayIdx, exIdx, set] = placeOfSet(input);
   input.value = saveLog(week, dayIdx, exIdx, input.dataset.field, input.value, set);
   refreshSets(week, dayIdx, exIdx);
+  if (['repsDone', 'right'].includes(input.dataset.field)) showNextSet(week, dayIdx, exIdx);
 }
 
 // Takes over what's in grey. Again: the set isn't done after all, and what was filled in stays.
@@ -3332,6 +3348,23 @@ function tickSet(button) {
   putEntry(key, set, entry);
   activeSets[key] = set;
   refreshSets(week, dayIdx, exIdx);
+  showNextSet(week, dayIdx, exIdx);
+}
+
+// The next row towards a total, with what's left in grey. A moment later, so that nothing moves under a tap that's still going on.
+let nextSetTimer = null;
+function showNextSet(week, dayIdx, exIdx) {
+  clearTimeout(nextSetTimer);
+  nextSetTimer = setTimeout(() => {
+    const key = getLogKey(week, dayIdx, exIdx);
+    const list = document.getElementById(`sets-${key}`);
+    const set = loggedSets(key).length;
+    if (!list || !needsNextSet(week, dayIdx, exIdx) || rowCount(week, dayIdx, exIdx) > set) return;
+    const ex = getExercises(week, dayIdx)[exIdx];
+    shownRows[key] = set + 1;
+    list.insertAdjacentHTML('beforeend', setRowHtml(week, dayIdx, exIdx, set, setFields(ex, loggedSets(key))));
+    list.parentElement.querySelector('.set-buttons').outerHTML = setButtonsHtml(week, dayIdx, exIdx, ex);
+  }, 250);
 }
 
 // Puts what's logged on the card without drawing it again, so a field keeps its focus and a tap isn't lost.
@@ -3364,6 +3397,7 @@ function addSet(week, dayIdx, exIdx) {
 }
 
 function removeSet(week, dayIdx, exIdx) {
+  clearTimeout(nextSetTimer);
   const key = getLogKey(week, dayIdx, exIdx);
   const last = rowCount(week, dayIdx, exIdx) - 1;
   if (loggedSets(key).length > last) putEntry(key, last, {});
@@ -3530,7 +3564,7 @@ function clearDayLogs(week, dayIdx) {
   Object.keys(state.logs).forEach((key) => {
     if (key.startsWith(prefix)) delete state.logs[key];
   });
-  [activeSets, shownRows].forEach((of) => Object.keys(of).filter((key) => key.startsWith(prefix)).forEach((key) => { delete of[key]; }));
+  forgetRows(prefix);
   saveState();
   render();
 }
@@ -3878,6 +3912,7 @@ function askInModal(title, html) {
 }
 
 function finishProgression({ links, schemes }, customExercises, message, more = {}) {
+  forgetRows();
   flushPendingSave();
   const data = { links, customExercises, ...more };
   state.links = links;
@@ -4100,6 +4135,7 @@ function resetDayCustom(week, dayIdx) {
   if (!confirm('Reset this day to the original program exercises? Custom changes and this day\'s logs for custom slots will be lost.')) return;
   const key = `${week}-${dayIdx}`;
   delete state.customExercises[key];
+  forgetRows(`${week}-${dayIdx}-`);
   // Optionally clear logs for this day
   Object.keys(state.logs).forEach(k => {
     if (k.startsWith(`${week}-${dayIdx}-`)) delete state.logs[k];
