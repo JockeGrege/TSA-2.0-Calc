@@ -310,6 +310,12 @@ export function resolveProfile(profile, program, ownSchemes) {
   };
 }
 
+// A scheme's name in a list to choose from. A worked-out one can have the same name as one the person saved.
+export function nameInList(scheme, ownSchemes) {
+  const isOwn = ownSchemes.some((s) => s.id === scheme.id);
+  return !isOwn && ownSchemes.some((s) => s.name === scheme.name && !s.archived) ? `${scheme.name} (from these workouts)` : scheme.name;
+}
+
 export function describeGroup(g) {
   const { reps } = g;
   const range = reps ? (reps.min === reps.max ? `${reps.min}` : `${reps.min}-${reps.max}`) : g.repsText || '';

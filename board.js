@@ -1,7 +1,7 @@
 // The board: a full-screen map of a profile's exercises and the progression schemes they follow. Website only;
 // app.js loads this file when the board is opened.
 import {
-  blockWeeks, copyScheme, describeGroup, escapeHtml as esc, METHODS, newScheme, originalLibrary, parseNote, parseNumber, resolveProfile, ruleText, splitName, testGroup
+  blockWeeks, copyScheme, describeGroup, escapeHtml as esc, METHODS, nameInList, newScheme, originalLibrary, parseNote, parseNumber, resolveProfile, ruleText, splitName, testGroup
 } from './library.js';
 import { adoptScheme, changesHtml, connectExercises, planWorkouts, renameExercise, setTarget, undoWorkouts } from './workouts.js';
 import { closeEditor, openEditor, selectName, showWaiting } from './scheme-editor.js';
@@ -1210,7 +1210,7 @@ const goLink = (item, label = item.name) => `<button class="board-go" data-go="$
 function exerciseDetails(e) {
   const link = graph.links.find((l) => l.exerciseId === e.id);
   const scheme = link && graph.schemes.find((s) => s.id === link.schemeId);
-  const options = (list) => list.map((s) => `<option value="${esc(s.id)}" ${s.id === link?.schemeId ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+  const options = (list) => list.map((s) => `<option value="${esc(s.id)}" ${s.id === link?.schemeId ? 'selected' : ''}>${esc(nameInList(s, ownSchemes))}</option>`).join('');
   return `
     ${isOriginal(e) ? '' : `
       <h3><label for="board-name">Name</label></h3>

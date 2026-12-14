@@ -2848,10 +2848,10 @@ async function exportProfileHandler(profileId) {
 
 // missing: see lost() in transfer.js. certain: false if they may only not be on this device.
 function missingText(missing, certain) {
-  const names = missing.map(({ exercise, kind }) => `• ${exercise}: its ${kind}`).join('\n');
+  const names = missing.map(({ exercise, kind }) => `• ${exercise}: its ${kind === 'progression' ? 'saved progression' : kind}`).join('\n');
   if (!certain) return `Anvil can't reach your account right now, and these aren't on this device:\n\n${names}\n\nTo include them, cancel, connect to the internet and export again. Export without them?`;
   const effects = [
-    missing.some((m) => m.kind === 'progression') && "Exercises without their progression follow the profile's own workouts. They do that already, and will after an import.",
+    missing.some((m) => m.kind === 'progression') && "Without it, an exercise uses the progression Anvil makes from this profile's workouts. It does that already, and will after an import.",
     missing.some((m) => m.kind === 'machine') && 'Logged sets on a deleted machine are kept.'
   ].filter(Boolean).join(' ');
   return `These have been deleted, so they can't be in the file:\n\n${names}\n\n${effects} Everything else is included.\n\nExport?`;
@@ -2962,7 +2962,7 @@ function importPreviewHtml(name, { added, same, copied, broken, left }, countTex
       ${part('New', added)}
       ${part('Added as a copy', copied, "Yours has changed since this file was made. Yours stays as it is, and the new profile uses the file's version.")}
       ${part('Already in your account', same)}
-      ${broken.length ? `<h2>Not in the file</h2><p class="note">Deleted before the file was made, or left out of it. These exercises follow the profile's own workouts, and their logged sets are kept.</p>
+      ${broken.length ? `<h2>Not in the file</h2><p class="note">Deleted before the file was made, or left out of it. These exercises use the progression Anvil makes from the profile's workouts, and their logged sets are kept.</p>
         <ul>${broken.map(({ exercise, kind }) => `<li>${escapeHtml(exercise)} <span class="note">${kind === 'machine' ? 'Machine' : 'Progression'}</span></li>`).join('')}</ul>` : ''}
       ${left ? "<p class=\"note\">Anvil can't reach your account right now, so left/right choices and notes for exercises aren't imported. Connect to the internet first to include them.</p>" : ''}
     </div>
@@ -3896,7 +3896,7 @@ async function showProgressionInForm(editing) {
     if (!found) return;
     Object.assign(editing, { workouts, schemes, progression: found });
     const groups = [['Armwrestling', 'armwrestling'], ['Other', 'accessory'], ['TSA originals', 'original']];
-    const option = (s) => `<option value="${escapeHtml(s.id)}" ${s.id === found.scheme.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`;
+    const option = (s) => `<option value="${escapeHtml(s.id)}" ${s.id === found.scheme.id ? 'selected' : ''}>${escapeHtml(workouts.nameInList(s, schemes))}</option>`;
     document.getElementById('edit-progression').innerHTML = `
       <div class="form-group">
         <label for="edit-scheme">Progression${found.locked ? ' (locked)' : ''}</label>

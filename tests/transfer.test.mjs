@@ -109,7 +109,7 @@ test('with something missing it says what and asks first, and no means no file',
   let question = '';
   const options = { profiles: { a: armProfile() }, schemes: [], confirm: (text) => { question = text; return false; } };
   assert.equal((await exported('a', options)).file, null);
-  assert.match(question, /have been deleted[^]*• Back Pressure: its progression\n/);
+  assert.match(question, /have been deleted[^]*• Back Pressure: its saved progression\n/);
   await exported('a', { ...options, online: false });
   assert.match(question, /aren't on this device[^]*connect to the internet/);
 });

@@ -4,7 +4,7 @@
 // so the log keeps saying what it was an answer to.
 // From a workout: progressionOf(), then keepOwn() or changeProgression(). connectExercises() is for either side.
 import {
-  blockWeeks, choiceFor, collectExercises, copyScheme, escapeHtml, originalLibrary, ownValues, parseGroup, resolveProfile, splitName, stable
+  blockWeeks, choiceFor, collectExercises, copyScheme, escapeHtml, originalLibrary, ownValues, parseGroup, nameInList, resolveProfile, splitName, stable
 } from './library.js';
 
 const LINE_KINDS = { top: ' - top set', backoff: ' - back-off' };
@@ -220,7 +220,7 @@ function lineValues(line) {
   const { kind, ...values } = parseGroup(line);
   return { ...values, repsText: values.repsText ?? null, targetKg: line.targetKg ?? null };
 }
-export { resolveProfile };
+export { nameInList, resolveProfile };
 export const sameLineSets = (a, b) => stable(lineValues(a)) === stable(lineValues(b));
 
 // The progression behind one workout line: { resolved, exercise, scheme, group, place, users }, or null if it has none.
