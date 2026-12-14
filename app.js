@@ -4142,6 +4142,7 @@ function earningFieldHtml(ex, e1rm) {
       </div>
       <p id="edit-keeps" class="note form-group hidden"></p>
       <div id="edit-raised" class="form-group"></div>
+      <div id="edit-repeat" class="form-group"></div>
     </div>`;
 }
 
@@ -4257,6 +4258,11 @@ async function showProgressionInForm(editing) {
     showMachineWeight();
     if (found.group.kind === 'backoff') document.getElementById('edit-top-group').classList.remove('hidden');
     document.getElementById('edit-step').placeholder = defaultStep(found.scheme.rules);
+    const again = workouts.repeatWeek(state, PROGRAM, schemes, [week, dayIdx, exIdx]);
+    const undo = lastRepeat?.profileId === state.profileId && lastRepeat.undo.id === found.exercise.id;
+    document.getElementById('edit-repeat').innerHTML = `
+      ${again ? `<button type="button" class="btn btn-secondary btn-block" onclick="askRepeat()">Repeat week ${week} next week</button>` : ''}
+      ${undo ? `<button type="button" class="btn btn-secondary btn-block mt-2" onclick="undoRepeated()">Undo: week ${lastRepeat.week} was repeated</button>` : ''}`;
     const showKeeps = () => {
       const scheme = found.resolved.schemes.find((s) => s.id === document.getElementById('edit-scheme').value);
       const keeps = keepsWeight(scheme);
@@ -4341,6 +4347,38 @@ function reviewConnection(result, line) {
     </div>
     <button id="confirm-progression" class="btn btn-primary btn-block mt-4">Change progression</button>`);
   document.getElementById('confirm-progression').onclick = () => finishProgression(result, plan.data.customExercises, 'Progression changed', { logs: plan.data.logs, workoutsUndo: plan.undo });
+}
+
+// ========== DOING A WEEK AGAIN ==========
+let lastRepeat = null; // { profileId, week, undo }, since the app was opened
+
+function askRepeat() {
+  const { workouts, progression, schemes, week, dayIdx, exIdx } = state.editing;
+  const plan = workouts.repeatWeek(state, PROGRAM, schemes, [week, dayIdx, exIdx]);
+  if (plan.logged) { showToast(workouts.loggedText(plan), 5000); return; }
+  askInModal(`Repeat week ${week}?`, `${workouts.repeatHtml(plan, week, progression.resolved.exercises)}
+    ${plan.changes.length ? `<button id="confirm-repeat" class="btn btn-primary btn-block mt-4">Repeat week ${week}</button>` : ''}`);
+  document.getElementById('confirm-repeat')?.addEventListener('click', () => {
+    const { profileId } = state;
+    saveMoved(plan.data);
+    lastRepeat = { profileId, week, undo: plan.undo, workouts };
+    showToast(`Week ${week} comes again in week ${week + 1}`, 6000, { label: 'Undo', run: () => { if (state.profileId === profileId) undoRepeated(); } });
+  });
+}
+
+function undoRepeated() {
+  const data = lastRepeat?.workouts.undoRepeat(state, lastRepeat.undo);
+  if (data) saveMoved(data);
+  else closeModal();
+  lastRepeat = null;
+  showToast(data ? 'The weeks are as they were' : 'Those days have changed since, so nothing was undone', 4000);
+}
+
+function saveMoved(data) {
+  forgetRows();
+  saveTargets(data);
+  if (!document.getElementById('modal-overlay').classList.contains('hidden')) closeModal();
+  render();
 }
 
 // The second step of a form: a question in the same window. Closing it changes nothing.

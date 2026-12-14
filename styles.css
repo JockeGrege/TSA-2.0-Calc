@@ -1246,7 +1246,8 @@ input.rpe-red {
 .earned:empty { display: none; }
 .earned p { margin: 0; }
 .earned .note { margin-top: 4px; }
-#edit-raised:empty { display: none; }
+#edit-raised:empty,
+#edit-repeat:empty { display: none; }
 .earned-weeks { display: grid; gap: 10px; margin: 12px 0; }
 .earned-weeks label { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
 .earned-weeks input { width: 20px; height: 20px; flex: none; margin: 0; accent-color: var(--accent); }
@@ -1560,6 +1561,7 @@ input.rpe-red {
 @media (max-width: 899px) { .board-entry { display: none; } }
 
 /* What an update changes in the workouts: on the board and in the exercise form. */
+.workout-changes + p { margin-top: 14px; }
 .workout-changes h2 { margin: 24px 0 0; font-size: 1rem; }
 .workout-changes h3 { margin: 14px 0 4px; font-size: 0.92rem; }
 .workout-changes ul { list-style: none; margin: 0; padding: 0; }

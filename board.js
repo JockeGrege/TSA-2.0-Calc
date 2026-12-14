@@ -1,9 +1,9 @@
 // The board: a full-screen map of a profile's exercises and the progression schemes they follow. Website only;
 // app.js loads this file when the board is opened.
 import {
-  blockWeeks, copyScheme, defaultStep, describeGroup, escapeHtml as esc, keepsWeight, METHODS, nameInList, newScheme, originalLibrary, parseNote, parseNumber, resolveProfile, ruleText, splitName, testGroup
+  BLOCK_WEEKS, blockWeeks, copyScheme, defaultStep, describeGroup, escapeHtml as esc, keepsWeight, METHODS, nameInList, newScheme, originalLibrary, parseNote, parseNumber, resolveProfile, ruleText, splitName, testGroup
 } from './library.js';
-import { adoptScheme, changesHtml, connectExercises, planWorkouts, renameExercise, setTarget, undoWorkouts } from './workouts.js';
+import { adoptScheme, changesHtml, connectExercises, loggedText, planWorkouts, renameExercise, repeatHtml, repeatWeek, setTarget, undoRepeat, undoWorkouts } from './workouts.js';
 import { closeEditor, openEditor, selectName, showWaiting } from './scheme-editor.js';
 
 const CARD_W = 250;
@@ -376,7 +376,7 @@ function targetsOf(scheme, link) {
   const result = {};
   const isLift = usesMaxes(link.exerciseId);
   const e1rm = isLift ? null : e1rmOf(link.exerciseId);
-  for (const { week, sessions } of blockWeeks(scheme)) {
+  for (const { week, sessions } of blockWeeks(scheme, link.repeated)) {
     sessions.forEach((session, si) => {
       let top = null;
       session.groups.forEach((g, gi) => {
@@ -844,6 +844,9 @@ function build() {
     if (go) { select(go.dataset.go); centreOn([go.dataset.go]); }
     if (e.target.closest('[data-close]')) select(null);
     if (e.target.closest('[data-picture]')) app.openPicture(machineOf(selected));
+    const again = e.target.closest('[data-repeat]');
+    if (again) askRepeat(again.dataset.repeat, Number(root.querySelector('#board-again').value));
+    if (e.target.closest('[data-undo-repeat]')) undoRepeated();
     const calculate = e.target.closest('[data-calculate]');
     if (calculate) showCalculator(calculate.getAttribute('aria-expanded') === 'false');
     const use = e.target.closest('[data-use-e1rm]');
@@ -1247,6 +1250,7 @@ function exerciseDetails(e) {
       ${usesMaxes(e.id) ? '' : earningField(e, scheme)}
       <h3>Weeks</h3>${weekTable(scheme, link)}` : ''}
     ${scheme ? '<p class="board-panel-note">Targets are real weights, for this exercise only. A grey one comes from the top set, the e1RM or the note on that workout card, in that order. Type a weight to set your own.</p>' : ''}
+    ${scheme ? repeatField(e.id, scheme) : ''}
     <h3>Logging</h3>
     <label class="board-check"><input type="checkbox" data-exercise="${esc(e.id)}" data-setting="sides" ${e.sides === 'each' ? 'checked' : ''} /> Left and right arm separately</label>`;
 }
@@ -1259,6 +1263,75 @@ function earningField({ id, name }, scheme) {
     <div id="board-earning" class="${on ? '' : 'hidden'}"><label class="board-panel-note" for="board-step">How much to add, real kg</label>
       <input id="board-step" class="board-select" data-earning="${esc(id)}" inputmode="decimal" value="${esc(step ?? '')}" placeholder="${defaultStep(scheme.rules)}" autocomplete="off" />
       <p class="board-panel-note">The workout card asks first. ${e1rmOf(id) ? "A week you raise there gets a weight of its own and no longer follows the e1RM. The e1RM is kept: empty that week's target below to go back to it." : 'A week you raise there gets that weight as its target below.'}</p></div>`;
+}
+
+// The weeks an exercise can do again: the same rules as repeatWeek(), without working it out for each of them.
+let lastRepeat = null; // { profileId, week, undo }, since the board was opened
+function repeatField(id, scheme) {
+  if (usesMaxes(id) || scheme.category === 'original') return '';
+  const weeks = [...new Set(Object.entries(graph.workouts.places).filter(([, p]) => p.exerciseId === id).map(([at]) => Number(at.split('-')[0])))].filter((w) => w < BLOCK_WEEKS).sort((a, b) => a - b);
+  const undo = lastRepeat?.profileId === profileId && lastRepeat.undo.id === id;
+  return !weeks.length ? '' : `<h3><label for="board-again">Do a week again</label></h3>
+    <select id="board-again" class="board-select">${weeks.map((w) => `<option value="${w}">Week ${w}</option>`).join('')}</select>
+    <button class="btn btn-secondary" data-repeat="${esc(id)}">Repeat…</button>
+    ${undo ? `<button class="btn btn-secondary" data-undo-repeat>Undo: week ${lastRepeat.week} was repeated</button>` : ''}`;
+}
+
+// Shows what moves, and moves it after a yes. What's logged can have changed on the phone meanwhile, so it's read again.
+async function askRepeat(exerciseId, week) {
+  const id = profileId;
+  const latest = async () => {
+    const fresh = await app.loadProfile(id).catch(() => null);
+    if (id !== profileId) return null;
+    if (!fresh) app.toast('Could not load the workouts. Nothing was changed.');
+    return fresh && { ...fresh, links: profile.links, boardLayout: profile.boardLayout };
+  };
+  const planFor = (from) => {
+    const at = Object.entries(graph.workouts.places).find(([place, p]) => p.exerciseId === exerciseId && place.startsWith(`${week}-`))?.[0].split('-').map(Number);
+    return at && repeatWeek(from, app.program, ownSchemes, at);
+  };
+  const fresh = await latest();
+  if (!fresh) return;
+  profile = fresh;
+  refresh();
+  const plan = planFor(fresh);
+  if (!plan) return;
+  if (plan.logged) { app.toast(loggedText(plan), 5000); return; }
+  const dialog = root.querySelector('#board-workouts');
+  dialog.onchange = null;
+  dialog.innerHTML = `<h2>Repeat week ${week}?</h2><div class="board-changes">${repeatHtml(plan, week, graph.exercises)}</div>
+    <div class="board-actions"><button class="btn btn-secondary" data-cancel>${plan.changes.length ? 'Cancel' : 'Close'}</button>
+      ${plan.changes.length ? `<button class="btn btn-primary" data-apply>Repeat week ${week}</button>` : ''}</div>`;
+  dialog.onclick = async (e) => {
+    if (e.target.closest('[data-cancel]')) dialog.close();
+    if (!e.target.closest('[data-apply]')) return;
+    dialog.close();
+    const now = await latest();
+    const sure = now && planFor(now);
+    if (!sure) return;
+    if (sure.logged) { app.toast(loggedText(sure), 5000); return; }
+    saveMoved(sure.data);
+    lastRepeat = { profileId: id, week, undo: sure.undo };
+    refresh();
+    app.toast(`Week ${week} comes again in week ${week + 1}`);
+  };
+  dialog.showModal();
+}
+
+async function undoRepeated() {
+  const { profileId: id, undo } = lastRepeat;
+  const fresh = await app.loadProfile(id).catch(() => null);
+  if (!fresh || id !== profileId) return;
+  const data = undoRepeat({ ...fresh, links: profile.links }, undo);
+  lastRepeat = null;
+  if (data) saveMoved(data);
+  refresh();
+  app.toast(data ? 'The weeks are as they were' : 'Those days have changed since, so nothing was undone', 4000);
+}
+
+function saveMoved(data) {
+  app.saveWorkouts(profileId, data);
+  Object.assign(profile, data);
 }
 
 function machineField(exerciseId) {
@@ -1332,7 +1405,7 @@ function weekTable(scheme, link = null) {
     if (!place || (fromMaxes && value === '')) return `<td class="board-kg">${value === '' ? '' : `${value} kg`}</td>`;
     return `<td class="board-kg"><input data-target="${key}" data-exercise="${esc(link.exerciseId)}" inputmode="decimal" value="${value}" placeholder="${esc(hint || '–')}" aria-label="Week ${week}, target in real kg" autocomplete="off" /><small>${onMachine(link.exerciseId, value || hint)}</small></td>`;
   };
-  const rows = blockWeeks(scheme).map((w) => {
+  const rows = blockWeeks(scheme, link?.repeated).map((w) => {
     if (w.repeats && !link) return `<tbody class="is-again"><tr><th>${w.week}</th><td>Same as week ${w.repeats}</td>${withKg ? '<td></td>' : ''}</tr></tbody>`;
     const lines = w.sessions.flatMap((s, si) => s.groups.map((g, gi) => {
       const key = `${w.week}-${si}-${gi}`;

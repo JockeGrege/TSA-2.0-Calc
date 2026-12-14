@@ -29,6 +29,7 @@ Anvil is a mobile-first progressive web app for the **TSA Intermediate Approach 
 - **Share with a coach**: Turn on "Anyone with the link can view" for a profile and send the link. It opens that one profile read-only (maxes, logs, exercises, notes, Program Table, and the weights of the machines it uses, without their pictures and notes) and updates live, with no account or sign-in. Turning sharing off ends access, enforced server-side by the Firestore security rules. The link can be forwarded. Turning sharing on again always creates a new link; old ones never work again.
 
 ### Customization
+- **Repeat a week**: Do a week again for one exercise (in its Edit form, or its panel on the board). Everything after it comes a week later, with its targets and notes, and you see what moves first. Week 9 stays, logged weeks are never moved, and it can be undone until the app is closed. Not for squat, bench, deadlift and the original progressions.
 - **Edit any exercise**: Change name, sets, reps, intensity, type (percentage / RPE / other), which 1RM it references (hidden on a custom profile without SBD tracking, since there's no 1RM to reference), and a free-text note (e.g. equipment used) shown in small text under the exercise name. An exercise that follows a progression can be moved to another one here, and a change can count for that week only or go into the progression.
 - **Add accessory movements**: Name them, set sets/reps/RPE, etc.
 - **Remove exercises**.
