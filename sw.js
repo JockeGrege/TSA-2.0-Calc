@@ -11,6 +11,7 @@ const APP_SHELL = [
   './scheme-editor.js',
   './library.js',
   './workouts.js',
+  './earned.js',
   './machines.js',
   './transfer.js',
   './machine-editor.js',

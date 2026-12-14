@@ -1,7 +1,7 @@
 // The board: a full-screen map of a profile's exercises and the progression schemes they follow. Website only;
 // app.js loads this file when the board is opened.
 import {
-  blockWeeks, copyScheme, describeGroup, escapeHtml as esc, METHODS, nameInList, newScheme, originalLibrary, parseNote, parseNumber, resolveProfile, ruleText, splitName, testGroup
+  blockWeeks, copyScheme, defaultStep, describeGroup, escapeHtml as esc, METHODS, nameInList, newScheme, originalLibrary, parseNote, parseNumber, resolveProfile, ruleText, splitName, testGroup
 } from './library.js';
 import { adoptScheme, changesHtml, connectExercises, planWorkouts, renameExercise, setTarget, undoWorkouts } from './workouts.js';
 import { closeEditor, openEditor, selectName, showWaiting } from './scheme-editor.js';
@@ -407,6 +407,17 @@ function saveE1rm(input) {
   input.value = kg ?? '';
   app.saveWorkouts(profileId, { e1rms: profile.e1rms });
   refreshTargets();
+}
+
+// Whether the workout card suggests more weight, and how much. An empty step: what the progression says.
+function saveEarning(input) {
+  const { name } = graph.exercises.find((e) => e.id === input.dataset.earning);
+  const before = profile.earning?.[name] || {};
+  const now = input.type === 'checkbox' ? { ...before, on: input.checked } : { ...before, step: parseNumber(input.value, 'increment') || null };
+  if (input.type !== 'checkbox') input.value = now.step ?? '';
+  profile.earning = { ...profile.earning, [name]: now };
+  app.saveWorkouts(profileId, { earning: profile.earning });
+  root.querySelector('#board-earning').classList.toggle('hidden', !now.on);
 }
 
 const machineOf = (exerciseId) => {
@@ -860,6 +871,7 @@ function build() {
     }
     if (e.target.matches('[data-target]')) saveTarget(e.target);
     if (e.target.matches('[data-e1rm]')) saveE1rm(e.target);
+    if (e.target.matches('[data-earning]')) saveEarning(e.target);
     if (e.target.matches('[data-machine]')) saveMachine(selected, e.target.value);
     const { setting } = e.target.dataset;
     const edited = graph?.exercises.find((x) => x.id === e.target.dataset.exercise);
@@ -1232,10 +1244,20 @@ function exerciseDetails(e) {
       ${calculatorHtml()}
       <p class="board-panel-note">Gives the weeks below a weight, from their % of 1RM or from their RPE and lowest reps.</p>`}
       ${usesMaxes(e.id) ? '' : machineField(e.id)}
+      ${usesMaxes(e.id) ? '' : earningField(e, scheme)}
       <h3>Weeks</h3>${weekTable(scheme, link)}` : ''}
     ${scheme ? '<p class="board-panel-note">Targets are real weights, for this exercise only. A grey one comes from the top set, the e1RM or the note on that workout card, in that order. Type a weight to set your own.</p>' : ''}
     <h3>Logging</h3>
     <label class="board-check"><input type="checkbox" data-exercise="${esc(e.id)}" data-setting="sides" ${e.sides === 'each' ? 'checked' : ''} /> Left and right arm separately</label>`;
+}
+
+function earningField({ id, name }, scheme) {
+  const { on, step } = profile.earning?.[name] || {};
+  return `<h3>Adding weight</h3>
+    <label class="board-check"><input type="checkbox" data-earning="${esc(id)}" ${on ? 'checked' : ''} /> Suggest more weight when every set earns it</label>
+    <div id="board-earning" class="${on ? '' : 'hidden'}"><label class="board-panel-note" for="board-step">How much to add, real kg</label>
+      <input id="board-step" class="board-select" data-earning="${esc(id)}" inputmode="decimal" value="${esc(step ?? '')}" placeholder="${defaultStep(scheme.rules)}" autocomplete="off" />
+      <p class="board-panel-note">The workout card asks first. ${e1rmOf(id) ? "A week you raise there gets a weight of its own and no longer follows the e1RM. The e1RM is kept: empty that week's target below to go back to it." : 'A week you raise there gets that weight as its target below.'}</p></div>`;
 }
 
 function machineField(exerciseId) {

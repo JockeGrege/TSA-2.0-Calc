@@ -8,7 +8,7 @@ import {
 } from './library.js';
 
 const LINE_KINDS = { top: ' - top set', backoff: ' - back-off' };
-const hasLog = (log) => !!log && Object.values(log).some((v) => v !== '' && v != null);
+export const hasLog = (log) => !!log && Object.values(log).some((v) => v !== '' && v != null);
 const dayKey = (week, dayIdx) => `${week}-${dayIdx}`;
 
 // The fields of a workout line that a group of sets decides. A line can't hold both a percentage and an RPE, so then the
@@ -223,17 +223,19 @@ function lineValues(line) {
 export { nameInList, resolveProfile };
 export const sameLineSets = (a, b) => stable(lineValues(a)) === stable(lineValues(b));
 
-// The progression behind one workout line: { resolved, exercise, scheme, group, place, users }, or null if it has none.
+// The progression behind one workout line: { resolved, exercise, scheme, group, place, places, users }, or null if it has none.
+// places: of all lines, as from planWorkouts().
 // editable: whether the line's sets can be kept or changed there. Not for an original program's exercise on its own
 // original scheme: that line simply becomes different from the original.
 export function progressionOf(profile, program, ownSchemes, week, dayIdx, exIdx) {
   const resolved = resolveProfile(profile, program, ownSchemes);
-  const place = planWorkouts(profile, program, resolved, { only: [] }).places[`${week}-${dayIdx}-${exIdx}`];
+  const { places } = planWorkouts(profile, program, resolved, { only: [] });
+  const place = places[`${week}-${dayIdx}-${exIdx}`];
   if (!place) return null;
   const link = resolved.links.find((l) => l.exerciseId === place.exerciseId);
   const scheme = resolved.schemes.find((s) => s.id === place.schemeId);
   return {
-    resolved, place, scheme, group: { ...groupAt(scheme, place.source), ...link.overrides[place.key] },
+    resolved, place, places, scheme, group: { ...groupAt(scheme, place.source), ...link.overrides[place.key] },
     exercise: resolved.exercises.find((e) => e.id === place.exerciseId),
     users: resolved.links.filter((l) => l.schemeId === scheme.id).map((l) => l.exerciseId),
     editable: !!link.chosen || scheme.category !== 'original',
@@ -362,6 +364,7 @@ export function renameExercise(profile, program, ownSchemes, exerciseId, text, n
   const { [exerciseId]: place, ...layout } = profile.boardLayout || {};
   const { [before]: e1rm, ...e1rms } = profile.e1rms || {};
   const { [before]: machine, ...machines } = profile.machines || {};
+  const { [before]: earning, ...earnings } = profile.earning || {};
   return {
     id, schemes,
     data: {
@@ -369,6 +372,7 @@ export function renameExercise(profile, program, ownSchemes, exerciseId, text, n
       links: choice ? { ...others, [id]: choice } : others,
       ...(e1rm ? { e1rms: { ...e1rms, [name]: e1rm } } : {}),
       ...(machine ? { machines: { ...machines, [name]: machine } } : {}),
+      ...(earning ? { earning: { ...earnings, [name]: earning } } : {}),
       ...(profile.boardLayout ? { boardLayout: place ? { ...layout, [id]: place } : layout } : {})
     }
   };

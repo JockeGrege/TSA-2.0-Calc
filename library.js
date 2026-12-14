@@ -465,4 +465,7 @@ export function ruleText({ increment, maxRpe, earnedBy }) {
   return `${add}${maxRpe ? ` Stay at or below RPE ${maxRpe}.` : ''}`.trim();
 }
 
+// How much weight to add when it's earned, for an exercise without a step of its own.
+export const defaultStep = (rules) => rules?.increment?.min || rules?.increment?.max || 1;
+
 export const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { judge, lightWeeks, nextWeight, targetOf } from '../earned.js';
+import { newMachine } from '../machines.js';
+import { profile, sleep, startApp } from './harness.mjs';
+
+const line = (reps, targetKg, more = {}) => ({ name: 'AW Belt Supination Curl', sets: '3', reps, intensity: 'RPE 7', type: 'rpe', rpe: 7, percent: null, lift: null, trackedId: null, note: '', ...(targetKg == null ? {} : { targetKg }), ...more });
+const real = (s) => s.weightUsed;
+const done = (reps, more = {}) => ({ weightUsed: '20', repsDone: String(reps), done: true, ...more });
+const same = (a, b) => assert.deepEqual(JSON.parse(JSON.stringify(a)), b);
+
+// The owner's own block: week 5 is light on purpose, and the rep range drops in week 6.
+const TARGETS = [25, 26.3, 27.5, 28.8, 25, 30, 31.3, 32.5];
+const REPS = ['6-8 + 10s hold', '6-8 + 10s hold', '6-8 + 10s hold', '6-8 + 10s hold', '6 (no hold)', '4-6 + 10s hold', '4-6 + 12s hold', '4-6 + 15s hold'];
+const block = (make = (i) => line(REPS[i], TARGETS[i])) => Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`${i + 1}-0`, i < 8 ? [make(i)].flat() : []]));
+const NAME = 'AW Belt Supination Curl';
+
+async function start({ customExercises = block(), earning = { [NAME]: { on: true, step: 2.5 } }, ...more } = {}) {
+  const { machines = [], schemes = [], details = {}, ...own } = more;
+  const started = await startApp({ machines, schemes, details, profiles: { a: profile({ customExercises, earning, ...own }) } });
+  await sleep(80);
+  const { app, state } = started;
+  return {
+    ...started,
+    train: (week, reps, sets = [{}, {}, {}], at = 0) => sets.forEach((set, i) => Object.entries({ repsDone: String(reps), hold: '10', ...set }).forEach(([field, value]) => app.saveLog(week, 0, at, field, value, i))),
+    targets: (at = 0) => Array.from({ length: 8 }, (_, i) => state.customExercises[`${i + 1}-0`][at]?.targetKg ?? null)
+  };
+}
+
+test('every set at the top of the range, or it is not earned', () => {
+  const plan = line('8-12');
+  same(judge(plan, [done(12), done(12), done(12)], real), { reached: true, used: 20 });
+  same(judge(plan, [done(12), done(11), done(10)], real), { reached: false });
+  same(judge(plan, [done(12), done(12)], real), { reached: false }); // one set missing
+  same(judge(plan, [done(12), done(12), { ...done(12), done: false }], real), { reached: false });
+  same(judge(plan, [done(12), done(12), done(12), done(6)], real), { reached: true, used: 20 }); // an extra set takes nothing away
+  same(judge({ ...plan, sets: '' }, [done(20)], real), { reached: false }); // a total for the day
+});
+
+test('both arms, the RPE cap and the hold count', () => {
+  const plan = line('8-10');
+  const three = (more) => [done(10), done(10), done(10, more)];
+  same(judge(plan, three({ right: '9' }), real), { reached: false });
+  same(judge(plan, three({ right: '10' }), real), { reached: true, used: 20 });
+  same(judge(plan, three({ rpe: '9' }), real, 8.5), { reached: false });
+  same(judge(plan, three({ rpe: '8.5' }), real, 8.5), { reached: true, used: 20 });
+  const held = line('6-8 + 10s hold');
+  const hold = (last) => [done(8, { hold: '10' }), done(8, { hold: '12' }), done(8, last)];
+  same(judge(held, hold({ hold: '10' }), real), { reached: true, used: 20 });
+  same(judge(held, hold({ hold: '7' }), real), { reached: false });
+  same(judge(held, hold({}), real), { reached: false, holdMissing: true });
+});
+
+test('a target: its own, a calculated one, or only in the note', () => {
+  const note = (text) => targetOf({ ...line('6-8'), note: text }, null);
+  same(note('Target 26.3 kg. Belt/strap around hand.'), { kg: 26.3 });
+  same(note('Target 47.5 kg on stack (~30 kg real). Cupped.'), { kg: 30 });
+  same(note('Target 40 kg. Load = machine stack kg.'), { unknown: true, kg: null }); // never taken for real weight
+  same(note('Slow.'), { kg: null });
+  same(targetOf(line('6-8'), null, 22), { fromE1rm: true, kg: 22 });
+  same(targetOf(line('6-8', null, { percentOfTop: 0.85 }), null, 22), { calculated: true, kg: 22 });
+});
+
+test('the next weight the machine can make', () => {
+  const stc = { ...newMachine('stc'), settings: [40, 43.75, 47.5], plates: [1.25], readings: [[15, 14.5], [25, 21.4], [40, 28.6], [47.5, 35]].map(([setting, kg]) => ({ setting, real: kg })) };
+  same(nextWeight(null, 20, 1.25), { kg: 21.25 });
+  assert.ok(nextWeight(stc, 28.6, 1).kg >= 29.6 && nextWeight(stc, 28.6, 1).kg < 32);
+  same(nextWeight(stc, 35, 5), null);
+  same(nextWeight({ ...newMachine('d'), kind: 'direct', settings: [20, 22.5, 25] }, 20, 1), { kg: 22.5 });
+  same(nextWeight({ ...newMachine('d'), kind: 'direct' }, 20, 1), { kg: 21 });
+});
+
+test('a light week, and one after it that is just as light', () => {
+  const light = (...kg) => lightWeeks(kg.map((k) => ({ kg: k })));
+  same(light(...TARGETS), [false, false, false, false, true, false, false, false]);
+  same(light(30, 25, 25, 31), [false, true, true, false]);
+  same(light(null, 20, null, 18), [false, false, false, true]);
+});
+
+test('off until the person turns it on', async () => {
+  const { app, train } = await start({ earning: {} });
+  train(1, 8);
+  assert.equal(app.earnedHtml(1, 0, 0), '');
+});
+
+test('Use changes the lower weeks only, and Undo brings them back', async () => {
+  const { app, state, stored, train, targets } = await start();
+  train(1, 8);
+  assert.match(app.earnedHtml(1, 0, 0), /earned more: <strong>27\.5<\/strong> kg next time[\s\S]*Changes week 2\. Week 5 stays light\./);
+  same(targets(), TARGETS); // nothing changes by itself
+  app.useEarned(1, 0, 0);
+  same(targets(), [25, 27.5, 27.5, 28.8, 25, 30, 31.3, 32.5]);
+  assert.equal(stored.a.customExercises['2-0'][0].targetKg, 27.5);
+  same(stored.a.earning[NAME].raised, { '2-0-0': { kg: 27.5, before: 26.3 } });
+  assert.match(app.earnedHtml(1, 0, 0), /Week 2 is planned at <strong>27\.5<\/strong> kg\..*Undo/);
+  app.undoEarned(1, 0, 0);
+  same(targets(), TARGETS);
+  same(state.earning[NAME].raised, {});
+});
+
+test('more than planned: the step goes on top of what was used', async () => {
+  const { app, train, targets } = await start();
+  train(1, 8, [{ weightUsed: '28' }, { weightUsed: '28' }, { weightUsed: '28' }]);
+  app.useEarned(1, 0, 0);
+  same(targets(), [25, 30.5, 30.5, 30.5, 25, 30.5, 31.3, 32.5]);
+});
+
+test('lighter than planned, or an older week, earns nothing', async () => {
+  const { app, train } = await start();
+  train(1, 8, [{ weightUsed: '20' }, { weightUsed: '20' }, { weightUsed: '20' }]);
+  assert.equal(app.earnedHtml(1, 0, 0), '');
+  train(2, 8);
+  assert.notEqual(app.earnedHtml(2, 0, 0), '');
+  train(3, 5);
+  assert.equal(app.earnedHtml(2, 0, 0), '');
+});
+
+test('Not now stays, until the sets earn more than that', async () => {
+  const { app, state, train } = await start();
+  train(1, 8);
+  app.keepWeight(1, 0, 0);
+  assert.equal(app.earnedHtml(1, 0, 0), '');
+  app.saveLog(1, 0, 0, 'rpe', '7', 0);
+  assert.equal(state.logs['1-0-0'].keptAt, 27.5);
+  assert.equal(app.earnedHtml(1, 0, 0), '');
+  train(1, 8, [{ weightUsed: '28' }, { weightUsed: '28' }, { weightUsed: '28' }]);
+  assert.match(app.earnedHtml(1, 0, 0), /30\.5/);
+});
+
+test('targets that are only in the note: the light week stays, and the old target is not shown any more', async () => {
+  const { app, state, train, targets } = await start({ customExercises: block((i) => line(REPS[i], null, { note: `Target ${TARGETS[i]} kg. Elbow fixed.` })) });
+  train(1, 8, [{ weightUsed: '25' }, { weightUsed: '25' }, { weightUsed: '25' }]);
+  app.useEarned(1, 0, 0);
+  same(targets(), [null, 27.5, null, null, null, null, null, null]);
+  assert.equal(app.shownNote(state.customExercises['2-0'][0]), 'Elbow fixed.');
+  assert.equal(app.shownNote(state.customExercises['3-0'][0]), 'Target 27.5 kg. Elbow fixed.');
+  assert.match(state.customExercises['2-0'][0].note, /^Target 26\.3/); // only hidden
+});
+
+test('with an e1RM: the weeks get their own weight after a warning, the e1RM is kept, and they can go back to it', async () => {
+  const { app, state, stored, train, targets } = await start({ customExercises: block(() => line('6-8', null)), e1rms: { [NAME]: 29.1 }, earning: { [NAME]: { on: true } } });
+  train(1, 8);
+  assert.match(app.earnedHtml(1, 0, 0), /won't follow the e1RM \(29\.1 kg\)/);
+  app.useEarned(1, 0, 0);
+  assert.ok(targets().slice(1).every((kg) => kg === Number(state.logs['1-0-0'].weightUsed) + 1));
+  assert.equal(stored.a.e1rms[NAME], 29.1);
+  train(2, 7); // trained: stays
+  await app.openEditModal(1, 0, 0);
+  await sleep(80);
+  app.lowerRaisedWeeks();
+  same(targets().map((kg) => kg !== null), [false, true, false, false, false, false, false, false]);
+  same(stored.a.earning[NAME].raised, {});
+});
+
+test('a top set decides for its back-offs, which follow it', async () => {
+  const lines = (i) => [line('5-6', 28 + i, { name: `${NAME} - top set`, sets: '1' }), line('8-10', null, { name: `${NAME} - back-off`, sets: '2', percentOfTop: 0.85 })];
+  const { app, train, targets } = await start({ customExercises: block(lines) });
+  train(1, 6, [{}]);
+  assert.equal(app.earnedHtml(1, 0, 0), ''); // all sets have to
+  train(1, 10, [{}, {}], 1);
+  assert.equal(app.earnedHtml(1, 0, 1), '');
+  app.useEarned(1, 0, 0);
+  same(targets(0).slice(0, 4), [28, 30.5, 30.5, 31]);
+  same(targets(1), Array(8).fill(null));
+});
+
+test('an accessory on an RPE progression can have it too; squat, bench and deadlift cannot', async () => {
+  const { app, train, targets } = await start({ customExercises: block(() => line('10-12', null, { name: 'Face Pulls' })), earning: { 'Face Pulls': { on: true } } });
+  train(1, 12, [{ weightUsed: '50', rpe: '9' }, { weightUsed: '50' }, { weightUsed: '50' }]);
+  assert.equal(app.earnedHtml(1, 0, 0), ''); // above RPE 8.5
+  app.saveLog(1, 0, 0, 'rpe', '8', 0);
+  app.useEarned(1, 0, 0);
+  same(targets(), [null, ...Array(7).fill(51)]);
+  const squat = await start({ customExercises: block(() => line('5', 100, { name: 'Squat', lift: 'squat' })), earning: { Squat: { on: true } } });
+  squat.train(1, 5);
+  assert.equal(squat.app.earnedHtml(1, 0, 0), '');
+});
+
+test('choices from a file are checked', async () => {
+  const { state } = await start({ earning: { A: { on: 'yes', step: '<b>', raised: { '"><': { kg: 1 }, '2-0-0': { kg: 5, before: 'x' } } }, B: null } });
+  same(state.earning, { A: { on: false, step: null, raised: { '2-0-0': { kg: 5, before: null } } } });
+});

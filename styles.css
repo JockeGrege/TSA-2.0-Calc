@@ -1223,6 +1223,13 @@ input.rpe-red {
 
 .log-machine { margin-top: 8px; color: var(--text-muted); font-size: 0.85rem; }
 .log-machine:empty { display: none; }
+.earned { margin-top: 8px; padding: 12px; border: 1px solid var(--accent); border-radius: var(--radius-sm); font-size: 0.9rem; }
+.earned:empty { display: none; }
+.earned p { margin: 0; }
+.earned .note { margin-top: 4px; }
+.earned-buttons { display: flex; gap: 8px; margin-top: 12px; }
+.earned-buttons .btn { flex: 1; margin: 0; }
+.earned-undo { padding: 4px 0; border: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }
 .log-machine strong { color: var(--text); }
 .log-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .plate-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
