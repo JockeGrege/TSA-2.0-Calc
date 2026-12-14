@@ -98,17 +98,29 @@ test('the choice for an exercise goes before what its name says, and is kept und
   assert.deepEqual([...each()], [false, true, true, false]);
 });
 
-test('a total for the day: one more row until it is reached', async () => {
+test('a total for the day: all rows from the start, sharing what is left', async () => {
   const { app, state } = await start({ lines: [line('Pull-ups', { sets: '', reps: '20', targetKg: null })] });
-  const rows = () => app.setsHtml(1, 0, 0, app.getExercises(1, 0)).match(/data-set=/g).length;
-  assert.equal(rows(), 1);
+  const rows = (week = 1) => app.setsHtml(week, 0, 0, app.getExercises(week, 0)).match(/data-set=/g).length;
+  const grey = () => [0, 1, 2, 3].map((i) => app.greyFor(1, 0, 0, i).repsDone);
+  assert.equal(rows(), 4);
+  assert.deepEqual(grey(), ['5', '5', '5', '5']);
   app.saveLog(1, 0, 0, 'repsDone', '12', 0);
-  assert.equal(rows(), 2);
+  assert.equal(rows(), 4);
+  assert.deepEqual(grey().slice(1), ['3', '3', '2']);
   assert.equal(app.totalText(1, 0, 0), '12 of 20 reps');
-  app.saveLog(1, 0, 0, 'repsDone', '8', 1);
-  assert.equal(rows(), 2);
+  for (const i of [1, 2, 3]) app.saveLog(1, 0, 0, 'repsDone', '2', i);
+  assert.equal(rows(), 5); // 18: not there yet
+  app.saveLog(1, 0, 0, 'repsDone', '2', 4);
+  assert.equal(rows(), 5);
   assert.equal(app.totalText(1, 0, 0), '20 of 20 reps');
-  assert.equal(state.logs['1-0-0'].sets.length, 2);
+  assert.equal(state.logs['1-0-0'].sets.length, 5);
+});
+
+test('a total for the day: as many rows as last time', async () => {
+  const { app, state } = await start({ lines: [line('Pull-ups', { sets: '', reps: '20', targetKg: null })] });
+  app.setExercises(2, 0, app.getExercises(1, 0));
+  state.logs['1-0-0'] = { sets: [{ repsDone: '10', done: true }, { repsDone: '10', done: true }] };
+  assert.equal(app.usualSets(2, 0, 0), 2);
 });
 
 test('only the right arm filled in: kept, and no number made up for the left', async () => {

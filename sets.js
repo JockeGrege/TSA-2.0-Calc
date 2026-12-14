@@ -25,10 +25,20 @@ const setReps = (set) => (set.right && set.repsDone ? String(Math.min(Number(set
 
 const repsSoFar = (sets) => sets.filter((s) => s.done).reduce((sum, s) => sum + (Number(setReps(s)) || 0), 0);
 
-// How many rows there are to fill in. Towards a total: one more until it's reached.
-function rowsFor(plan, sets) {
+// How many rows there are to fill in. usual: how many to start with towards a total; one more comes when they're done and it isn't reached.
+function rowsFor(plan, sets, usual) {
   if (!plan.total) return Math.max(plan.sets ?? 1, sets.length);
-  return sets.length + (sets.length && repsSoFar(sets) >= plan.total ? 0 : sets.at(-1)?.done || !sets.length ? 1 : 0);
+  const short = sets.length >= usual && sets.every((s) => s.done) && repsSoFar(sets) < plan.total;
+  return Math.max(usual, sets.length) + (short ? 1 : 0);
+}
+
+// Reps for set i towards a total: what's left, spread over the rows that aren't done. 20 over 4 rows: 5 each.
+function shareOfTotal(total, sets, rows, i) {
+  const open = Array.from({ length: Math.max(rows, i + 1) }, (_, n) => n).filter((n) => !sets[n]?.done);
+  const left = total - repsSoFar(sets);
+  const place = open.indexOf(i);
+  if (left <= 0 || place < 0) return '';
+  return String(Math.max(1, Math.floor(left / open.length) + (place < left % open.length ? 1 : 0)));
 }
 
 // What shows in grey in each field of set i: the same as the set before it, or for the first one what's planned.

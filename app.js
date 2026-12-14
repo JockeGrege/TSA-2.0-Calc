@@ -3190,6 +3190,21 @@ function shownSet(key) {
 }
 
 // The target as it's set on the machine or bar, and the planned reps, hold and RPE.
+// An exercise with a total for the day starts with as many rows as last time, or else one for every five reps.
+function usualSets(week, dayIdx, exIdx) {
+  const ex = getExercises(week, dayIdx)[exIdx];
+  const { total } = plannedSets(ex);
+  if (!total) return null;
+  for (let w = week - 1; w >= 1; w--) {
+    const before = getExercises(w, dayIdx).findIndex((e) => exerciseName(e.name) === exerciseName(ex.name));
+    const done = setsOf(state.logs[getLogKey(w, dayIdx, before)]).filter((s) => s.done).length;
+    if (done) return done;
+  }
+  return Math.min(6, Math.max(3, Math.ceil(total / 5)));
+}
+
+const plannedRows = (week, dayIdx, exIdx) => rowsFor(plannedSets(getExercises(week, dayIdx)[exIdx]), setsOf(state.logs[getLogKey(week, dayIdx, exIdx)]), usualSets(week, dayIdx, exIdx));
+
 function greyFor(week, dayIdx, exIdx, set) {
   const exercises = getExercises(week, dayIdx);
   const ex = exercises[exIdx];
@@ -3204,6 +3219,10 @@ function greyFor(week, dayIdx, exIdx, set) {
     weightUsed: weight == null ? '' : String(weight), plates: found?.plate ? [found.plate] : undefined,
     repsDone: plan.reps, right: plan.reps, hold: plan.hold, rpe: ex.type === 'rpe' && ex.rpe != null ? String(ex.rpe) : ''
   });
+  if (plan.total) {
+    const rows = plannedRows(week, dayIdx, exIdx) + (extraSets[getLogKey(week, dayIdx, exIdx)] || 0);
+    grey.repsDone = grey.right = shareOfTotal(plan.total, sets, rows, set ?? 0) || grey.repsDone;
+  }
   const left = sets[set ?? 0]?.repsDone;
   return left ? { ...grey, right: left } : grey; // the right arm matches the left
 }
@@ -3222,7 +3241,7 @@ function setsHtml(week, dayIdx, exIdx, exercises) {
   const sets = setsOf(state.logs[key]);
   const single = isOneLine(state.logs[key]);
   const fields = single ? setFields({ lift: true }, []) : setFields(exercises[exIdx], sets);
-  const count = single ? 1 : rowsFor(plannedSets(exercises[exIdx]), sets) + (extraSets[key] || 0);
+  const count = single ? 1 : plannedRows(week, dayIdx, exIdx) + (extraSets[key] || 0);
   const rows = Array.from({ length: count }, (_, i) => setRowHtml(week, dayIdx, exIdx, single ? null : i, fields));
   return `<div class="log-sets" id="sets-${key}" data-at="${key}" style="--fields:${fields.length}">
       <div class="set-row set-head"><span>Set</span>${fields.map(([, label]) => `<span>${label}</span>`).join('')}<span></span></div>${rows.join('')}</div>`;
@@ -3258,7 +3277,7 @@ function setButtonsHtml(week, dayIdx, exIdx, ex) {
   const key = getLogKey(week, dayIdx, exIdx);
   const at = `${week},${dayIdx},${exIdx}`;
   if (isOneLine(state.logs[key])) return `<div class="set-buttons"><button onclick="splitIntoSets(${at})">Log each set</button>${total}</div>`;
-  const more = (extraSets[key] || 0) > 0 || setsOf(state.logs[key]).length > (plannedSets(ex).sets ?? 0);
+  const more = (extraSets[key] || 0) > 0 || setsOf(state.logs[key]).length > (usualSets(week, dayIdx, exIdx) ?? plannedSets(ex).sets ?? 1);
   return `<div class="set-buttons"><button onclick="addSet(${at})">+ Set</button>${more ? `<button onclick="removeSet(${at})">Remove last set</button>` : ''}${total}</div>`;
 }
 
@@ -3311,7 +3330,7 @@ function refreshSets(week, dayIdx, exIdx) {
   const ex = getExercises(week, dayIdx)[exIdx];
   const sets = setsOf(state.logs[key]);
   // The next row towards a total.
-  for (let i = list.querySelectorAll('[data-set]').length; !isOneLine(state.logs[key]) && i < rowsFor(plannedSets(ex), sets); i++) {
+  for (let i = list.querySelectorAll('[data-set]').length; !isOneLine(state.logs[key]) && i < plannedRows(week, dayIdx, exIdx); i++) {
     list.insertAdjacentHTML('beforeend', setRowHtml(week, dayIdx, exIdx, i, setFields(ex, sets)));
   }
   list.parentElement.querySelector('[data-total]').textContent = totalText(week, dayIdx, exIdx);
