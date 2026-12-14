@@ -115,6 +115,18 @@ test('lighter than planned, or an older week, earns nothing', async () => {
   assert.equal(app.earnedHtml(2, 0, 0), '');
 });
 
+test('a later week only counts once a set is done, and the card says which week that is', async () => {
+  const { app, state, train } = await start();
+  train(1, 8);
+  train(3, 5);
+  assert.equal(app.earnedHtml(1, 0, 0), ''); // only opened
+  same(app.earnedOn(1, 0, 0), { kind: 'later', exercise: NAME, week: 3 });
+  state.logs['3-0-0'].sets.forEach((s) => { s.done = false; }); // unticked: the numbers stay
+  assert.match(app.earnedHtml(1, 0, 0), /You've earned more: <strong>27\.5/);
+  app.useEarned(1, 0, 0);
+  assert.equal(state.customExercises['2-0'][0].targetKg, 27.5);
+});
+
 test('Not now stays, until the sets earn more than that', async () => {
   const { app, state, train } = await start();
   train(1, 8);

@@ -3484,6 +3484,7 @@ function refreshSets(week, dayIdx, exIdx) {
     });
   });
   showLoggedMachine(week, dayIdx, exIdx);
+  editedCards.add(raisedKey(key));
   showEarnedSoon(week, dayIdx);
 }
 
@@ -3519,6 +3520,7 @@ async function loadProgressions() {
   }
 }
 
+const editedCards = new Set(); // as in lastRaise: the cards that were logged on since the app was opened
 const raisedKey = (key) => `${state.profileId} ${key}`;
 
 function earnedOn(week, dayIdx, exIdx) {
@@ -3527,12 +3529,20 @@ function earnedOn(week, dayIdx, exIdx) {
 }
 
 // What the RPE of the first set says about the coming weeks. Only for exercises with an e1RM.
-function fromLift(week, dayIdx, exIdx) {
+function askLift(week, dayIdx, exIdx) {
   const ex = getExercises(week, dayIdx)[exIdx];
   if (!e1rmOf(ex)) return null;
   const { on = false, raised = {} } = state.earning[exerciseName(ex.name)] || {};
   return workOut('weightsFromLift', [week, dayIdx, exIdx], { part: (reps, rpe) => RPE_CHART[String(rpe)]?.[reps - 1], raised, earns: on });
 }
+
+function fromLift(week, dayIdx, exIdx) {
+  const lift = askLift(week, dayIdx, exIdx);
+  return lift?.later ? null : lift;
+}
+
+// Only right after logging, not on every older week that's opened.
+const laterHtml = (key, text, week) => (editedCards.has(raisedKey(key)) ? `<p class="note">${text}, but week ${week} is logged already. What's next shows there.</p>` : '');
 
 function workOut(what, at, more) {
   if (state.readOnly || !machineMath || !state.machineList || progressions?.uid !== state.user?.uid) return null;
@@ -3565,6 +3575,7 @@ function earnedHtml(week, dayIdx, exIdx) {
   const name = escapeHtml(earned.exercise);
   const machine = machineOf(getExercises(week, dayIdx)[exIdx]);
   const weight = (kg) => (machine && machineWeightHtml(machine, kg)) || `<strong>${escapeHtml(kg)}</strong> kg`;
+  if (earned.kind === 'later') return laterHtml(key, 'You earned more weight here', earned.week);
   if (earned.kind === 'hold') return '<p>Every set reached the top of the range. Fill in how long you held them to see if you can add weight.</p>';
   if (earned.kind === 'machine') return `<p>You've earned more weight. Its plan has the machine's numbers, so choose a measured machine for ${name} in Edit to see how much to add.</p>`;
   if (earned.kind === 'heaviest') return `<p>You've earned more weight, but ${escapeHtml(machineName(machine))} doesn't go any higher.</p>`;
@@ -3588,7 +3599,8 @@ function liftHtml(week, dayIdx, exIdx) {
   const key = getLogKey(week, dayIdx, exIdx);
   const at = `${week},${dayIdx},${exIdx}`;
   const ex = getExercises(week, dayIdx)[exIdx];
-  const lift = fromLift(week, dayIdx, exIdx);
+  const lift = askLift(week, dayIdx, exIdx);
+  if (lift?.later) return laterHtml(key, "This lift isn't what the plan had", lift.later);
   if (!lift || state.logs[key]?.keptLift === liftText(lift)) {
     const last = lastRaise[raisedKey(key)];
     return last ? `<p>${weekList(last.weeks).replace('w', 'W')} changed. <button class="earned-undo" onclick="undoEarned(${at})">Undo</button></p>` : '';
@@ -3672,7 +3684,7 @@ function undoEarned(week, dayIdx, exIdx) {
 function raisedWeeks() {
   const { week, dayIdx, exIdx, progression } = state.editing;
   const { raised = {} } = state.earning[exerciseName(getExercises(week, dayIdx)[exIdx].name)] || {};
-  return Object.entries(progression?.places || {}).filter(([at, p]) => p.exerciseId === progression.exercise.id && raised[p.key] && !Object.keys(state.logs[at] || {}).length)
+  return Object.entries(progression?.places || {}).filter(([at, p]) => p.exerciseId === progression.exercise.id && raised[p.key] && !progressions.earned.isDone(state.logs[at]))
     .filter(([at, p]) => { const [w, d, i] = at.split('-').map(Number); return getExercises(w, d)[i].targetKg === raised[p.key].kg; })
     .map(([at, { key }]) => ({ week: Number(at.split('-')[0]), key, ...raised[key] })).sort((a, b) => a.week - b.week);
 }

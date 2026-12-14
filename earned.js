@@ -2,7 +2,7 @@
 // Always in real kg: a machine's number only counts through its readings.
 import { defaultStep, parseGroup, parseNote, TEST_WEEK } from './library.js';
 import { realWeight, settingFor } from './machines.js';
-import { hasLog, progressionOf, setTarget } from './workouts.js';
+import { progressionOf, setTarget } from './workouts.js';
 
 const round = (kg) => Math.round(kg * 100) / 100;
 const NEAR = 0.1; // "26.3" in a plan is 26.25 on the bar
@@ -83,7 +83,10 @@ function seriesOf({ profile, program, schemes, at: [week, dayIdx, exIdx], sugges
     .sort((a, b) => a.week - b.week).map((m) => ({ ...m, ...targetOf(m.line, machine, suggested(m.at)) }));
   return { found, mine, series };
 }
-const isLogged = (profile, m) => hasLog(profile.logs?.[m.at.join('-')]);
+
+// Whether anything in a log was done. Numbers that are only filled in don't count.
+export const isDone = (log) => !!(Array.isArray(log?.sets) ? log.sets.some((s) => s?.done) : log?.repsDone);
+const lastDone = (profile, weeks) => weeks.findLast((m) => isDone(profile.logs?.[m.at.join('-')]))?.week;
 
 // What a line of a workout has earned, or null if there's nothing to say. For exercises the person turned this on for, and only for
 // the last time one was logged. With back-offs it's the top set's line that earns it.
@@ -93,6 +96,7 @@ const isLogged = (profile, m) => hasLog(profile.logs?.[m.at.join('-')]);
 //   'more':    kg, used, added, step, raise: [{ week, key, before }] the weeks to change, light: [{ week, kg }] the ones that stay
 //              light, fromE1rm: whether a week to change follows the e1RM now
 //   'planned': kg, week. The next week already asks for enough
+//   'later':   week. That one is logged already, so what to do next is up to it
 //   'hold':    the holds aren't filled in
 //   'machine': the weights are a machine's numbers and can't be worked out
 //   'heaviest': the machine doesn't go any higher
@@ -113,9 +117,11 @@ export function earnedWeight({ profile, program, schemes, at: [week, dayIdx, exI
       .forEach((m) => judged.push(judge(m.line, sets(m.at), real, maxRpeOf(m.line, rules))));
   }
   const coming = series.filter((m) => m.week > week);
-  if (!coming.length || coming.some((m) => isLogged(profile, m))) return null;
+  if (!coming.length) return null;
   if (judged.some((j) => !j.reached && !j.holdMissing)) return null;
   const about = { exercise: exercise.name };
+  const later = lastDone(profile, coming);
+  if (later) return { kind: 'later', ...about, week: later };
   if (judged.some((j) => j.holdMissing)) return { kind: 'hold', ...about };
 
   const target = series.find((m) => m.week === week);
@@ -149,7 +155,8 @@ const WORTH_IT = 0.02;
 // before. The e1RM itself stays. Or null if the plan is right as it is. Takes what earnedWeight does, and:
 // part(reps, rpe): what part of a 1RM that is, or undefined. raised: the exercise's own weights the card gave, { key: { kg } }.
 // earns: the exercise also earns weight through its reps, so more reps with the planned weight is no reason to change it.
-// Returns { exercise, used, reps, rpe, asked, weeks: [{ week, key, kg, now, before, pick }] }. pick: suggested. Those are the next weeks
+// Returns { exercise, used, reps, rpe, asked, later, weeks: [{ week, key, kg, now, before, pick }] }. later: the last week that's logged
+// already, so what to do next is up to it. pick: suggested. Those are the next weeks
 // with the same reps, or after the last of them the next weeks that are alike.
 export function weightsFromLift({ profile, program, schemes, at, sets, suggested, real, machine, part, raised = {}, earns = false }) {
   const [week, dayIdx, exIdx] = at;
@@ -169,7 +176,6 @@ export function weightsFromLift({ profile, program, schemes, at, sets, suggested
   if (!planned) return null;
   const { series, found: { exercise } } = planned;
   const coming = series.filter((m) => m.week > week);
-  if (coming.some((m) => isLogged(profile, m))) return null;
   const open = coming.filter((m) => m.fromE1rm || (m.line.targetKg != null && m.line.targetKg === raised[m.key]?.kg)).map((m) => {
     const { reps: range, rpe: asks } = parseGroup(m.line);
     const share = range && asks != null && part(range.min, asks);
@@ -186,7 +192,7 @@ export function weightsFromLift({ profile, program, schemes, at, sets, suggested
   const asked = series.find((m) => m.week === week)?.kg ?? null;
   const planKg = asked !== null && machine ? settingFor(machine, asked)?.kg ?? asked : asked;
   if (earns && picked[0].kg > picked[0].now && planKg !== null && used <= Math.max(planKg, asked) + NEAR) return null;
-  return { exercise: exercise.name, used, reps, rpe, asked, weeks };
+  return { exercise: exercise.name, used, reps, rpe, asked, weeks, later: lastDone(profile, coming) ?? null };
 }
 
 // Gives weeks another target. changes: [{ key, kg, from }], key as in raise; kg null takes it out. Only where it still is from, if
@@ -196,7 +202,7 @@ export function changeTargets(profile, program, schemes, at, changes) {
   let data = null;
   for (const { key, kg, from } of places ? changes : []) {
     const found = Object.entries(places).find(([, p]) => p.exerciseId === place.exerciseId && p.key === key)?.[0];
-    if (!found || hasLog(profile.logs?.[found])) continue;
+    if (!found || isDone(profile.logs?.[found])) continue;
     const now = { ...profile, ...data };
     const [w, d, i] = found.split('-').map(Number);
     const line = (now.customExercises?.[`${w}-${d}`] || program[w].days[d].exercises)[i];
