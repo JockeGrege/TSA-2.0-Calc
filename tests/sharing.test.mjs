@@ -15,7 +15,7 @@ for (const signedIn of [false, true]) {
     assert.equal(element('shared-banner-text').textContent, 'Viewing "Meet prep" (read-only)');
     Object.assign(state, { currentWeek: 1, currentDayIdx: 0, view: 'day' });
     app.render();
-    assert.match(element('main').innerHTML, /log-readonly-value">100</);
+    assert.match(element('main').innerHTML, /log-readonly-value *">100</);
     assert.doesNotMatch(element('main').innerHTML, /saveLog|openEditModal|openAddModal/);
   });
 

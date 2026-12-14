@@ -392,6 +392,13 @@ async function loadExerciseDetails(uid) {
   return Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]));
 }
 
+// Calls back with the same, the device's copy first, then after every change.
+function watchExerciseDetails(uid, callback) {
+  return onSnapshot(collection(db, "users", uid, "exercises"),
+    (snap) => callback(Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]))),
+    (e) => console.warn("Exercise settings unavailable", e));
+}
+
 async function saveExerciseDetails(uid, exerciseId, details) {
   const ref = doc(db, "users", uid, "exercises", exerciseId);
   applyLocally(setDoc(ref, { ...details, updatedAt: serverTimestamp() }, { merge: true }), "the exercise");
@@ -549,6 +556,7 @@ window.Firebase = {
   deleteMachine,
   saveMachinePicture,
   loadExerciseDetails,
+  watchExerciseDetails,
   saveExerciseDetails,
   loadBoardColors,
   saveBoardColors,

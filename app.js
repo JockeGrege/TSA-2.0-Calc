@@ -4,7 +4,7 @@
  */
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
-const APP_VERSION = '1.7.2';
+const APP_VERSION = '1.8.0';
 // True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
 const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const HEADER_BRAND = '<span class="header-brand" role="img" aria-label="Anvil"></span>';
@@ -118,8 +118,11 @@ const state = {
   machines: {}, // exercise name -> id of the machine it's done on
   machineList: null, // the account's machines (see machines.js), or null until they're loaded
   machinesUnsubscribe: null,
+  exerciseDetails: {}, // what the person chose for exercises, in every profile: id -> { name, sides, ... }
+  detailsUnsubscribe: null,
   // "week-dayIdx-exIdx" -> { weightUsed, repsDone, rpe }. On a machine also { machine, realKg, plates }: its id, what weightUsed, the
   // machine's number, was in real weight then, and the plates on top of it, such as [1.25]. realKg includes them.
+  // With sets: see sets.js. These fields are then the best set's.
   logs: {},
   editing: null, // { week, dayIdx, exIdx } or 'add'
 
@@ -397,6 +400,7 @@ function getExercises(week, dayIdx) {
 function setExercises(week, dayIdx, exercises) {
   const key = `${week}-${dayIdx}`;
   state.customExercises[key] = exercises;
+  forgetRows(`${key}-`);
   saveState();
 }
 
@@ -438,12 +442,12 @@ function computeLiftProgress(key) {
       getExercises(week, dayIdx).forEach((ex, exIdx) => {
         const matches = isTracked ? ex.trackedId === key : (isMainLiftExercise(ex) && ex.lift === key);
         if (!matches) return;
-        const log = state.logs[getLogKey(week, dayIdx, exIdx)];
-        if (!log) return;
-        const e1rm = estimate1RM(loggedRealKg(log), log.repsDone, log.rpe);
-        if (e1rm != null && (best == null || e1rm > best.value)) {
-          best = { value: e1rm, dayIdx, exIdx, log };
-        }
+        loggedSets(getLogKey(week, dayIdx, exIdx)).forEach((log, set) => {
+          const e1rm = log.done ? setStrength(log) : null;
+          if (e1rm != null && (best == null || e1rm > best.value)) {
+            best = { value: e1rm, dayIdx, exIdx, set, log };
+          }
+        });
       });
     });
     points[week] = best;
@@ -664,10 +668,11 @@ function showProgressPointDetail(key, week) {
   } else {
     const day = PROGRAM[String(week)]?.days[point.dayIdx];
     const dayName = day ? day.name : `Day ${point.dayIdx + 1}`;
-    const log = point.log || {};
+    const sets = loggedSets(getLogKey(week, point.dayIdx, point.exIdx));
+    const lines = sets.map((s, i) => (s.done ? `<li class="${i === point.set ? 'is-best' : ''}">Set ${i + 1}: ${loggedSetHtml(s)}${i === point.set && sets.length > 1 ? ' <span>best</span>' : ''}</li>` : ''));
     body = `
       <div class="form-group"><label>Day</label><p class="log-readonly-value">${dayName} (Week ${week})</p></div>
-      <div class="form-group"><label>Logged</label><p class="log-readonly-value">${loggedWeightHtml(log)} × ${escapeHtml(log.repsDone || '—')}${log.rpe ? ` @RPE ${escapeHtml(log.rpe)}` : ''}</p></div>
+      <div class="form-group"><label>Logged</label><ul class="logged-sets">${lines.join('')}</ul></div>
       <div class="form-group"><label>Estimated 1RM</label><p class="log-readonly-value">${point.value}</p></div>
       <button class="btn btn-primary btn-block mt-4" onclick="closeModal();goToWeekDay(${week}, ${point.dayIdx});">Go to Day</button>
     `;
@@ -785,7 +790,7 @@ function renderProgress() {
   mainEl.innerHTML = `
     ${filterPills}
     <div class="card">${renderProgressChart(candidates, seriesByKey)}</div>
-    <p class="note">Each point is your best estimated 1RM logged that week from working sets for that lift. "Start" is your Setup baseline (main lifts only). Weeks with nothing logged are skipped, not interpolated. Tap a point for details, or a legend entry to hide/show it.</p>
+    <p class="note">Each point is the best estimated 1RM of all sets you did that week for that lift. Where you log each arm, the weaker one counts. "Start" is your Setup baseline (main lifts only). Weeks with nothing logged are skipped, not interpolated. Tap a point for details, or a legend entry to hide/show it.</p>
     <p class="note">Estimated 1RM is calculated from the logged weight, reps, and RPE using the official TSA RPE-to-percentage chart when RPE is given, or a Brzycki-style formula when it isn't — the same method used for the Setup screen's e1RM and every load calculation in the program.</p>
     ${manageLink ? `<div class="mt-2">${manageLink}</div>` : ''}
   `;
@@ -878,7 +883,10 @@ function showToast(msg, duration = 2000, action = null) {
 }
 
 function render() {
-  if (state.view !== 'day') platesOpen = null;
+  if (state.view !== 'day') {
+    platesOpen = null;
+    forgetRows();
+  }
   if (!state.authReady) {
     btnBack.classList.add('hidden');
     btnHome.classList.add('hidden');
@@ -1169,12 +1177,33 @@ function renderWeek() {
   mainEl.innerHTML = html;
 }
 
+// For the table: a line for every weight, with the reps of each set at it: "40 | 8, 8, 6 | 7, 8". Two arms: "11/9".
+function loggedLines(sets) {
+  const done = sets.filter((s) => s.done);
+  const lines = [];
+  (done.length ? done : sets.filter((s) => s.weightUsed || s.rpe)).forEach((s) => {
+    const weight = loggedWeightHtml(s);
+    if (lines.at(-1)?.weight !== weight) lines.push({ weight, sets: [] });
+    lines.at(-1).sets.push(s);
+  });
+  return lines.map(({ weight, sets: at }) => {
+    const holds = at.some((s) => s.hold) ? `<small>hold ${at.map((s) => escapeHtml(s.hold || '—')).join(', ')} s</small>` : '';
+    const rpes = [...new Set(at.map((s) => s.rpe).filter(Boolean))];
+    return {
+      weight,
+      reps: `${at.map(repsHtml).join(', ')}${holds}`,
+      rpe: rpes.map((rpe) => `<span class="badge ${rpeColorClass(rpe)}">${escapeHtml(rpe)}</span>`).join(' ') || '—'
+    };
+  });
+}
+
 function renderTableViewDayTable(week, dayIdx, day) {
   let rows = '';
   getExercises(week, dayIdx).forEach((ex, exIdx) => {
     const isMain = ex.lift && (ex.type === 'percentage' || (ex.type === 'rpe' && (ex.name.toLowerCase().includes('squat') || ex.name.toLowerCase().includes('bench') || ex.name.toLowerCase().includes('deadlift'))));
     const load = (ex.type === 'percentage' && ex.percent != null && ex.lift) ? calcLoad(ex.percent, ex.lift) : null;
-    const log = state.logs[getLogKey(week, dayIdx, exIdx)] || {};
+    const logged = loggedLines(loggedSets(getLogKey(week, dayIdx, exIdx)));
+    const cell = (part) => logged.map((l) => `<div>${l[part]}</div>`).join('') || '—';
     rows += `
       <tr class="${isMain ? 'main-lift-row' : ''}">
         <td class="col-exercise">${escapeHtml(ex.name)}</td>
@@ -1182,9 +1211,9 @@ function renderTableViewDayTable(week, dayIdx, day) {
         <td>${escapeHtml(ex.reps || '—')}</td>
         <td>${escapeHtml(ex.intensity || '—')}</td>
         <td>${load ?? escapeHtml(ex.targetKg ?? '—')}</td>
-        <td class="col-logged">${loggedWeightHtml(log)}</td>
-        <td class="col-logged">${escapeHtml(log.repsDone || '—')}</td>
-        <td class="col-logged">${log.rpe ? `<span class="badge ${rpeColorClass(log.rpe)}">${escapeHtml(log.rpe)}</span>` : '—'}</td>
+        <td class="col-logged">${cell('weight')}</td>
+        <td class="col-logged">${cell('reps')}</td>
+        <td class="col-logged">${cell('rpe')}</td>
       </tr>
     `;
   });
@@ -1269,7 +1298,6 @@ function renderDay() {
       : null;
 
     const logKey = getLogKey(week, dayIdx, exIdx);
-    const log = state.logs[logKey] || {};
 
     html += `
       <div class="exercise ${isMain ? 'main-lift' : 'accessory'}">
@@ -1297,36 +1325,9 @@ function renderDay() {
         </div>
         ${load != null && state.plateBreakdownOpen[`main-${logKey}`] ? renderPlateInlineDetail(load) : ''}
         ${isMain && load != null ? renderWarmupBlock(week, dayIdx, exIdx, load) : ''}
-        <div class="log-row">
-          <div>
-            <label>Weight Used</label>
-            ${state.readOnly
-              ? `<p class="log-readonly-value">${escapeHtml(log.weightUsed || '—')}</p>`
-              : `<input type="text" inputmode="decimal" placeholder="—"
-              value="${escapeHtml(log.weightUsed || '')}"
-              oninput="showLoggedMachine(${week},${dayIdx},${exIdx},this.value)"
-              onchange="this.value = saveLog(${week},${dayIdx},${exIdx},'weightUsed',this.value); showLoggedMachine(${week},${dayIdx},${exIdx})" />`}
-          </div>
-          <div>
-            <label>Reps Done</label>
-            ${state.readOnly
-              ? `<p class="log-readonly-value">${escapeHtml(log.repsDone || '—')}</p>`
-              : `<input type="text" inputmode="numeric" placeholder="—"
-              value="${escapeHtml(log.repsDone || '')}"
-              onchange="this.value = saveLog(${week},${dayIdx},${exIdx},'repsDone',this.value)" />`}
-          </div>
-          <div>
-            <label>RPE</label>
-            ${state.readOnly
-              ? `<p class="log-readonly-value ${rpeColorClass(log.rpe)}">${escapeHtml(log.rpe || '—')}</p>`
-              : `<input type="text" inputmode="decimal" step="0.5" placeholder="—"
-              class="${rpeColorClass(log.rpe)}"
-              value="${escapeHtml(log.rpe || '')}"
-              oninput="this.className = rpeColorClass(this.value)"
-              onchange="this.value = saveLog(${week},${dayIdx},${exIdx},'rpe',this.value); this.className = rpeColorClass(this.value);" />`}
-          </div>
-        </div>
-        <div class="log-machine" id="log-machine-${logKey}">${loggedMachineHtml(week, dayIdx, exIdx, log)}</div>
+        ${setsHtml(week, dayIdx, exIdx, exercises)}
+        <div class="log-machine" id="log-machine-${logKey}">${loggedMachineHtml(week, dayIdx, exIdx, entryAt(logKey, shownSet(logKey)))}</div>
+        ${setButtonsHtml(week, dayIdx, exIdx, ex)}
       </div>
     `;
   });
@@ -1943,6 +1944,15 @@ async function loadMachineMath() {
   return machineMath;
 }
 
+// Draws the day again, but not while something in it is being filled in.
+let idleTimer = null;
+function renderDayWhenIdle() {
+  clearTimeout(idleTimer);
+  if (state.view !== 'day') return;
+  if (mainEl.contains(document.activeElement) && document.activeElement.matches('input, textarea, select')) idleTimer = setTimeout(renderDayWhenIdle, 1000);
+  else render();
+}
+
 // In the background: starting the app doesn't wait for it.
 async function watchMachines(uid) {
   stopWatchingMachines();
@@ -1950,8 +1960,36 @@ async function watchMachines(uid) {
   if (state.user?.uid !== uid || state.machinesUnsubscribe) return;
   state.machinesUnsubscribe = window.Firebase.watchMachines(uid, (list) => {
     state.machineList = list.map((m) => ({ ...machineMath.newMachine(m.id), ...m }));
-    if (state.view === 'machines' || (state.view === 'day' && !mainEl.contains(document.activeElement))) render();
+    if (state.view === 'machines') render();
+    else renderDayWhenIdle();
   });
+}
+
+function watchExerciseDetails(uid) {
+  state.detailsUnsubscribe?.();
+  state.detailsUnsubscribe = window.Firebase.watchExerciseDetails(uid, (details) => {
+    state.exerciseDetails = details;
+    renderDayWhenIdle();
+  });
+}
+
+// Whether each arm is logged: the person's choice, or else what the name or note says, as on the board.
+function isEachSide(ex) {
+  if (ex.lift) return false;
+  const name = exerciseName(ex.name);
+  // The choices belong to the signed-in person, not to the profile a coach is looking at.
+  const chosen = !state.readOnly && Object.values(state.exerciseDetails).find((d) => d.name === name && d.sides)?.sides;
+  return chosen ? chosen === 'each' : /\b(left|right) arm first\b/i.test(`${ex.name} ${ex.note ?? ''}`);
+}
+
+async function saveEachSide(name, each) {
+  const { uid } = state.user;
+  const choice = { name: exerciseName(name), sides: each ? 'each' : 'both' };
+  const { exerciseIdOf } = await import('./library.js');
+  const id = exerciseIdOf(choice.name, PROGRAM);
+  state.exerciseDetails = { ...state.exerciseDetails, [id]: { ...state.exerciseDetails[id], ...choice } };
+  window.Firebase.saveExerciseDetails(uid, id, choice);
+  if (state.view === 'day') render();
 }
 
 function stopWatchingMachines() {
@@ -3134,25 +3172,263 @@ function sanitizeRPEValue(value) {
   return String(Math.min(10, Math.max(1, num)));
 }
 
-function saveLog(week, dayIdx, exIdx, field, value) {
+// set: which one, counted from 0.
+function saveLog(week, dayIdx, exIdx, field, value, set = 0) {
   let sanitized;
   if (field === 'weightUsed') sanitized = sanitizeNonNegativeDecimal(value);
-  else if (field === 'repsDone') sanitized = sanitizeNonNegativeInt(value);
+  else if (['repsDone', 'right', 'hold'].includes(field)) sanitized = sanitizeNonNegativeInt(value);
   else if (field === 'rpe') sanitized = sanitizeRPEValue(value);
   else sanitized = value;
 
   const key = getLogKey(week, dayIdx, exIdx);
-  if (!state.logs[key]) state.logs[key] = {};
+  const exercises = getExercises(week, dayIdx);
+  let entry = { ...entryAt(key, set) };
   if (field === 'weightUsed') {
-    const { machine: _, realKg: __, plates, ...others } = state.logs[key];
-    state.logs[key] = { ...others, ...weightOnMachine(getExercises(week, dayIdx)[exIdx], sanitized, plates) };
+    const { machine: _, realKg: __, plates, ...others } = entry;
+    entry = { ...others, ...weightOnMachine(exercises[exIdx], sanitized, plates) };
   } else {
-    state.logs[key][field] = sanitized;
+    entry[field] = sanitized;
   }
-  saveState();
+  // The reps say that the set is done, at the weight shown in grey if none was typed.
+  if (field === 'repsDone' || field === 'right') {
+    entry.done = !!entry.repsDone && (!isEachSide(exercises[exIdx]) || !!entry.right);
+    const grey = greyFor(week, dayIdx, exIdx, set);
+    if (entry.done && !entry.weightUsed && grey.weightUsed) Object.assign(entry, weightOnMachine(exercises[exIdx], grey.weightUsed, grey.plates));
+  }
+  putEntry(key, set, entry);
   return sanitized;
 }
 
+// What's logged for an exercise, set by set. key: getLogKey().
+function loggedSets(key) {
+  const [week, dayIdx, exIdx] = key.split('-').map(Number);
+  const ex = getExercises(week, dayIdx)[exIdx];
+  return setsFrom(state.logs[key], plannedSets(ex), isEachSide(ex), setStrength);
+}
+
+const setStrength = (s) => estimate1RM(loggedRealKg(s), setReps(s), s.rpe);
+
+// An older log says what every planned set was, so it's written out before the plan changes.
+function writeOutSets(key) {
+  if (isOneLine(state.logs[key])) putEntry(key, 0, loggedSets(key)[0]);
+}
+
+const entryAt = (key, set) => loggedSets(key)[set] || {};
+
+function putEntry(key, set, entry) {
+  const log = withSet({ sets: loggedSets(key) }, set, entry, setStrength);
+  if (log) state.logs[key] = log;
+  else delete state.logs[key];
+  saveState();
+}
+
+// ========== SETS ON THE CARD ==========
+const activeSets = {}; // log key -> the set being filled in, whose machine and plates show below the sets
+const shownRows = {}; // log key -> how many rows the card shows, when that's more than planned
+
+function shownSet(key) {
+  return activeSets[key] ?? Math.max(0, loggedSets(key).findLastIndex((s) => s.weightUsed));
+}
+
+// Without a number of sets there's one row to start with, and the next one comes when that's done.
+const plannedRows = (week, dayIdx, exIdx) => plannedSets(getExercises(week, dayIdx)[exIdx]).sets ?? 1;
+
+// For the logs whose key starts like this: the cards are drawn as if they're opened for the first time.
+function forgetRows(prefix = '') {
+  [activeSets, shownRows].forEach((of) => Object.keys(of).filter((key) => key.startsWith(prefix)).forEach((key) => { delete of[key]; }));
+}
+
+// Every set is done, but the total for the day isn't reached yet.
+function needsNextSet(week, dayIdx, exIdx) {
+  const { total } = plannedSets(getExercises(week, dayIdx)[exIdx]);
+  const sets = loggedSets(getLogKey(week, dayIdx, exIdx));
+  return !!total && !state.readOnly && sets.length > 0 && sets.every((s) => s.done) && repsSoFar(sets) < total;
+}
+
+function rowCount(week, dayIdx, exIdx) {
+  const key = getLogKey(week, dayIdx, exIdx);
+  const logged = loggedSets(key).length;
+  return Math.max(plannedRows(week, dayIdx, exIdx), logged, shownRows[key] ?? (needsNextSet(week, dayIdx, exIdx) ? logged + 1 : 0));
+}
+
+// The target as it's set on the machine or bar, and the planned reps, hold and RPE.
+function greyFor(week, dayIdx, exIdx, set) {
+  const exercises = getExercises(week, dayIdx);
+  const ex = exercises[exIdx];
+  const plan = plannedSets(ex);
+  const load = ex.type === 'percentage' && ex.percent != null && ex.lift ? calcLoad(ex.percent, ex.lift) : null;
+  const real = load ?? ex.targetKg ?? suggestedWeight(exercises, exIdx);
+  const machine = machineOf(ex);
+  const found = machine && real != null ? machineMath.settingFor(machine, Number(real)) : null;
+  const weight = machine ? found?.setting : real;
+  const sets = loggedSets(getLogKey(week, dayIdx, exIdx));
+  const grey = greySet(sets, set, {
+    weightUsed: weight == null ? '' : String(weight), plates: found?.plate ? [found.plate] : undefined,
+    repsDone: plan.reps, right: plan.reps, hold: plan.hold, rpe: ex.type === 'rpe' && ex.rpe != null ? String(ex.rpe) : ''
+  });
+  if (plan.total) {
+    grey.repsDone = grey.right = shareOfTotal(plan.total, sets, rowCount(week, dayIdx, exIdx), set);
+  }
+  const left = sets[set]?.repsDone;
+  return left ? { ...grey, right: left } : grey; // the right arm matches the left
+}
+
+const TICK_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
+const platesTag = (plates) => (plates?.length ? `+${escapeHtml(plates.join(' +'))}` : '');
+
+function setFields(ex, sets) {
+  const reps = isEachSide(ex) || sets.some((s) => s.right) ? [['repsDone', 'Left', 'numeric'], ['right', 'Right', 'numeric']] : [['repsDone', 'Reps', 'numeric']];
+  const hold = plannedSets(ex).hold || sets.some((s) => s.hold) ? [['hold', 'Hold, s', 'numeric']] : [];
+  return [['weightUsed', 'Weight', 'decimal'], ...reps, ...hold, ['rpe', 'RPE', 'decimal']];
+}
+
+function setsHtml(week, dayIdx, exIdx, exercises) {
+  const key = getLogKey(week, dayIdx, exIdx);
+  const fields = setFields(exercises[exIdx], loggedSets(key));
+  const count = rowCount(week, dayIdx, exIdx);
+  if (plannedSets(exercises[exIdx]).total) shownRows[key] = count; // from now on only a set that's done, or the buttons, change it
+  const rows = Array.from({ length: count }, (_, i) => setRowHtml(week, dayIdx, exIdx, i, fields));
+  return `<div class="log-sets" id="sets-${key}" data-at="${key}" style="--fields:${fields.length}">
+      <div class="set-row set-head"><span>Set</span>${fields.map(([, label]) => `<span>${label}</span>`).join('')}<span></span></div>${rows.join('')}</div>`;
+}
+
+function setRowHtml(week, dayIdx, exIdx, set, fields) {
+  const entry = entryAt(getLogKey(week, dayIdx, exIdx), set);
+  const grey = state.readOnly ? {} : greyFor(week, dayIdx, exIdx, set);
+  const name = `Set ${set + 1}`;
+  const cells = fields.map(([field, label, mode]) => {
+    const color = field === 'rpe' ? rpeColorClass(entry.rpe) : '';
+    const value = escapeHtml(entry[field] || '');
+    const plates = field === 'weightUsed' ? `<small>${platesTag(entry.weightUsed ? platesOf(entry) : grey.plates)}</small>` : '';
+    return state.readOnly ? `<div><p class="log-readonly-value ${color}">${value || '—'}</p>${plates}</div>`
+      : `<div><input type="text" inputmode="${mode}" data-field="${field}" class="${color}" value="${value}" placeholder="${escapeHtml(grey[field] || '—')}" aria-label="${name}, ${label}" autocomplete="off"
+          onfocus="setFocused(this)" oninput="setTyped(this)" onchange="setChanged(this)" />${plates}</div>`;
+  });
+  const tick = state.readOnly ? '<span></span>' : `<button class="set-tick" aria-pressed="${!!entry.done}" aria-label="${name} done" onpointerdown="this.was = this.ariaPressed" onkeydown="this.was = null" onclick="tickSet(this)">${TICK_ICON}</button>`;
+  return `<div class="set-row ${entry.done ? 'is-done' : ''}" data-set="${set}"><span class="set-number">${set + 1}</span>${cells.join('')}${tick}</div>`;
+}
+
+// "14 of 20 reps", for an exercise with a total for the day.
+function totalText(week, dayIdx, exIdx) {
+  const { total } = plannedSets(getExercises(week, dayIdx)[exIdx]);
+  const sets = loggedSets(getLogKey(week, dayIdx, exIdx));
+  return total && sets.length ? `${repsSoFar(sets)} of ${total} reps` : '';
+}
+
+function setButtonsHtml(week, dayIdx, exIdx, ex) {
+  const total = `<span data-total>${totalText(week, dayIdx, exIdx)}</span>`;
+  if (state.readOnly) return `<div class="set-buttons">${total}</div>`;
+  const at = `${week},${dayIdx},${exIdx}`;
+  const more = rowCount(week, dayIdx, exIdx) > plannedRows(week, dayIdx, exIdx);
+  return `<div class="set-buttons"><button onclick="addSet(${at})">+ Set</button>${more ? `<button onclick="removeSet(${at})">Remove last set</button>` : ''}${total}</div>`;
+}
+
+// Where a field or button on the card belongs: [week, dayIdx, exIdx, set].
+function placeOfSet(el) {
+  const row = el.closest('.set-row');
+  return [...row.parentElement.dataset.at.split('-').map(Number), Number(row.dataset.set)];
+}
+
+function setFocused(input) {
+  const [week, dayIdx, exIdx, set] = placeOfSet(input);
+  activeSets[getLogKey(week, dayIdx, exIdx)] = set;
+  showLoggedMachine(week, dayIdx, exIdx);
+}
+
+function setTyped(input) {
+  const [week, dayIdx, exIdx] = placeOfSet(input);
+  if (input.dataset.field === 'rpe') input.className = rpeColorClass(input.value);
+  if (input.dataset.field === 'weightUsed') showLoggedMachine(week, dayIdx, exIdx, input.value);
+}
+
+function setChanged(input) {
+  const [week, dayIdx, exIdx, set] = placeOfSet(input);
+  input.value = saveLog(week, dayIdx, exIdx, input.dataset.field, input.value, set);
+  refreshSets(week, dayIdx, exIdx);
+  if (['repsDone', 'right'].includes(input.dataset.field)) showNextSet(week, dayIdx, exIdx);
+}
+
+// Takes over what's in grey. Again: the set isn't done after all, and what was filled in stays.
+// What counts is how the tick looked when the tap began: leaving the reps field can mark the set done just before the click.
+function tickSet(button) {
+  const [week, dayIdx, exIdx, set] = placeOfSet(button);
+  const key = getLogKey(week, dayIdx, exIdx);
+  const entry = { ...entryAt(key, set) };
+  entry.done = button.was ? button.was !== 'true' : !entry.done;
+  button.was = null;
+  if (entry.done) {
+    const grey = greyFor(week, dayIdx, exIdx, set);
+    if (!entry.weightUsed && grey.weightUsed) Object.assign(entry, weightOnMachine(getExercises(week, dayIdx)[exIdx], grey.weightUsed, grey.plates));
+    entry.repsDone ||= grey.repsDone;
+    if (isEachSide(getExercises(week, dayIdx)[exIdx])) entry.right ||= grey.right || entry.repsDone;
+    for (const field of ['hold', 'rpe']) entry[field] ||= grey[field];
+  }
+  if (entry.done && !entry.repsDone && plannedSets(getExercises(week, dayIdx)[exIdx]).total) { // the total is reached, so there's nothing to suggest
+    button.closest('.set-row').querySelector('[data-field="repsDone"]').focus();
+    return;
+  }
+  putEntry(key, set, entry);
+  activeSets[key] = set;
+  refreshSets(week, dayIdx, exIdx);
+  showNextSet(week, dayIdx, exIdx);
+}
+
+// The next row towards a total, with what's left in grey. A moment later, so that nothing moves under a tap that's still going on.
+let nextSetTimer = null;
+function showNextSet(week, dayIdx, exIdx) {
+  clearTimeout(nextSetTimer);
+  nextSetTimer = setTimeout(() => {
+    const key = getLogKey(week, dayIdx, exIdx);
+    const list = document.getElementById(`sets-${key}`);
+    const set = loggedSets(key).length;
+    if (!list || !needsNextSet(week, dayIdx, exIdx) || rowCount(week, dayIdx, exIdx) > set) return;
+    const ex = getExercises(week, dayIdx)[exIdx];
+    shownRows[key] = set + 1;
+    list.insertAdjacentHTML('beforeend', setRowHtml(week, dayIdx, exIdx, set, setFields(ex, loggedSets(key))));
+    list.parentElement.querySelector('.set-buttons').outerHTML = setButtonsHtml(week, dayIdx, exIdx, ex);
+  }, 250);
+}
+
+// Puts what's logged on the card without drawing it again, so a field keeps its focus and a tap isn't lost.
+function refreshSets(week, dayIdx, exIdx) {
+  const key = getLogKey(week, dayIdx, exIdx);
+  const list = document.getElementById(`sets-${key}`);
+  const rows = list.querySelectorAll('[data-set]').length;
+  if (rows > plannedRows(week, dayIdx, exIdx)) shownRows[key] = rows; // a row that's emptied stays until it's removed
+  list.parentElement.querySelector('[data-total]').textContent = totalText(week, dayIdx, exIdx);
+  list.querySelectorAll('[data-set]').forEach((row) => {
+    const set = Number(row.dataset.set);
+    const entry = entryAt(key, set);
+    const grey = greyFor(week, dayIdx, exIdx, set);
+    row.classList.toggle('is-done', !!entry.done);
+    row.querySelector('.set-tick')?.setAttribute('aria-pressed', !!entry.done);
+    row.querySelectorAll('input').forEach((input) => {
+      const { field } = input.dataset;
+      input.value = entry[field] || '';
+      input.placeholder = grey[field] || '—';
+      if (field === 'rpe') input.className = rpeColorClass(entry.rpe);
+      if (field === 'weightUsed') input.nextElementSibling.textContent = platesTag(entry.weightUsed ? platesOf(entry) : grey.plates);
+    });
+  });
+  showLoggedMachine(week, dayIdx, exIdx);
+}
+
+function addSet(week, dayIdx, exIdx) {
+  shownRows[getLogKey(week, dayIdx, exIdx)] = rowCount(week, dayIdx, exIdx) + 1;
+  render();
+}
+
+function removeSet(week, dayIdx, exIdx) {
+  clearTimeout(nextSetTimer);
+  const key = getLogKey(week, dayIdx, exIdx);
+  const last = rowCount(week, dayIdx, exIdx) - 1;
+  if (loggedSets(key).length > last) putEntry(key, last, {});
+  delete activeSets[key];
+  shownRows[key] = last;
+  render();
+}
+
+// ========== A WEIGHT ON A MACHINE ==========
 // What a log keeps of a weight: with a machine, its number counts as that machine's.
 const platesOf = (log) => (Array.isArray(log.plates) ? log.plates : []);
 const plateSum = (plates) => plates.reduce((sum, kg) => sum + Number(kg), 0);
@@ -3180,6 +3456,14 @@ function loggedWeightHtml(log) {
   return (log.weightUsed ? withPlates(log) : '—') + (real != null && Number(real) !== Number(log.weightUsed) ? ` (${escapeHtml(real)} real)` : '');
 }
 
+const repsHtml = (s) => escapeHtml(s.right ? `${s.repsDone || '—'}/${s.right}` : s.repsDone || '—');
+
+// "40 (28.6 real) × 8 + 10 s hold @RPE 7". Two arms: "× 11 left, 9 right".
+function loggedSetHtml(s) {
+  const reps = s.right ? `${escapeHtml(s.repsDone || '—')} left, ${escapeHtml(s.right)} right` : repsHtml(s);
+  return `${loggedWeightHtml(s)} × ${reps}${s.hold ? ` + ${escapeHtml(s.hold)} s hold` : ''}${s.rpe ? ` @RPE ${escapeHtml(s.rpe)}` : ''}`;
+}
+
 // Below the log's fields: "40 kg on STC Cable machine = 28.6 kg real".
 function loggedMachineHtml(week, dayIdx, exIdx, log) {
   if (!log.weightUsed || (state.readOnly && !log.machine)) return '';
@@ -3187,7 +3471,7 @@ function loggedMachineHtml(week, dayIdx, exIdx, log) {
   if (!log.machine) {
     // Logged before the exercise had a machine. Only the person knows what the number was.
     const now = machineOf(getExercises(week, dayIdx)[exIdx]);
-    return now?.kind !== 'measured' ? '' : `${weight} counts as real kg. <button onclick="loggedOnMachine(${week},${dayIdx},${exIdx})">It was on ${escapeHtml(machineName(now))}</button>`;
+    return now?.kind !== 'measured' ? '' : `${weight} counts as real kg. <button onmousedown="event.preventDefault()" onclick="loggedOnMachine(${week},${dayIdx},${exIdx})">It was on ${escapeHtml(machineName(now))}</button>`;
   }
   const machine = machineById(log.machine);
   if (machine?.kind === 'direct' && !(machine.settings.length && machine.plates?.length)) return '';
@@ -3225,14 +3509,14 @@ function plateChipsHtml(week, dayIdx, exIdx, log, machine) {
 
 function openPlates(week, dayIdx, exIdx) {
   platesOpen = getLogKey(week, dayIdx, exIdx);
-  saveTypedWeight(week, dayIdx, exIdx);
+  saveFocused(week, dayIdx, exIdx);
 }
 
 // The plates are only there while choosing, so a stray tap can't change a logged weight.
 function closePlates() {
   const [week, dayIdx, exIdx] = platesOpen.split('-').map(Number);
   platesOpen = null;
-  if (document.getElementById(`log-machine-${getLogKey(week, dayIdx, exIdx)}`)) saveTypedWeight(week, dayIdx, exIdx);
+  if (document.getElementById(`log-machine-${getLogKey(week, dayIdx, exIdx)}`)) saveFocused(week, dayIdx, exIdx);
 }
 
 // A tap anywhere else closes them. On the way down (capture), as the tapped button may be redrawn after it.
@@ -3240,45 +3524,66 @@ document.addEventListener('click', (e) => {
   if (platesOpen && !e.target.closest(`#log-machine-${platesOpen}`)) closePlates();
 }, true);
 
-// The buttons leave the field focused, so what's typed may not be saved yet.
-function saveTypedWeight(week, dayIdx, exIdx) {
-  const input = document.getElementById(`log-machine-${getLogKey(week, dayIdx, exIdx)}`).previousElementSibling.querySelector('input');
-  if (input.value !== (state.logs[getLogKey(week, dayIdx, exIdx)]?.weightUsed ?? '')) input.value = saveLog(week, dayIdx, exIdx, 'weightUsed', input.value);
-  showLoggedMachine(week, dayIdx, exIdx);
+// The buttons below the sets leave the field focused, so what's typed in it, a weight or something else, may not be saved yet.
+function saveFocused(week, dayIdx, exIdx) {
+  const key = getLogKey(week, dayIdx, exIdx);
+  const input = document.querySelector(`#sets-${key} input:focus`);
+  if (input) {
+    const { field } = input.dataset;
+    const set = placeOfSet(input)[3];
+    if (input.value !== String(entryAt(key, set)[field] ?? '')) saveLog(week, dayIdx, exIdx, field, input.value, set);
+  }
+  refreshSets(week, dayIdx, exIdx);
 }
 
 function togglePlate(week, dayIdx, exIdx, kg) {
-  saveTypedWeight(week, dayIdx, exIdx);
-  const log = state.logs[getLogKey(week, dayIdx, exIdx)];
-  const on = platesOf(log);
-  log.plates = on.includes(kg) ? on.filter((p) => p !== kg) : [...on, kg].sort((a, b) => a - b);
-  saveLog(week, dayIdx, exIdx, 'weightUsed', log.weightUsed); // works out the real weight again
-  showLoggedMachine(week, dayIdx, exIdx);
+  saveFocused(week, dayIdx, exIdx);
+  const key = getLogKey(week, dayIdx, exIdx);
+  const set = shownSet(key);
+  const entry = entryAt(key, set);
+  const on = platesOf(entry);
+  setPlates(week, dayIdx, exIdx, set, entry.weightUsed, on.includes(kg) ? on.filter((p) => p !== kg) : [...on, kg].sort((a, b) => a - b));
 }
 
 function useLoggedWeight(week, dayIdx, exIdx, weight, plate = 0) {
-  const log = state.logs[getLogKey(week, dayIdx, exIdx)];
-  if (plate) state.logs[getLogKey(week, dayIdx, exIdx)] = { ...log, plates: [plate] };
-  const row = document.getElementById(`log-machine-${getLogKey(week, dayIdx, exIdx)}`).previousElementSibling;
-  row.querySelector('input').value = saveLog(week, dayIdx, exIdx, 'weightUsed', String(weight));
-  showLoggedMachine(week, dayIdx, exIdx);
+  saveFocused(week, dayIdx, exIdx);
+  const key = getLogKey(week, dayIdx, exIdx);
+  const set = shownSet(key);
+  setPlates(week, dayIdx, exIdx, set, String(weight), plate ? [plate] : platesOf(entryAt(key, set)));
+}
+
+function setPlates(week, dayIdx, exIdx, set, weight, plates) {
+  const key = getLogKey(week, dayIdx, exIdx);
+  const { machine: _, realKg: __, plates: ___, ...others } = entryAt(key, set);
+  putEntry(key, set, { ...others, ...weightOnMachine(getExercises(week, dayIdx)[exIdx], weight, plates) });
+  refreshSets(week, dayIdx, exIdx);
 }
 
 // typed: what's in the field before it's saved.
 function showLoggedMachine(week, dayIdx, exIdx, typed) {
   const key = getLogKey(week, dayIdx, exIdx);
-  const log = typed === undefined ? state.logs[key] || {} : weightOnMachine(getExercises(week, dayIdx)[exIdx], sanitizeNonNegativeDecimal(typed), platesOf(state.logs[key] || {}));
+  const entry = entryAt(key, shownSet(key));
+  const log = typed === undefined ? entry : weightOnMachine(getExercises(week, dayIdx)[exIdx], sanitizeNonNegativeDecimal(typed), platesOf(entry));
   document.getElementById(`log-machine-${key}`).innerHTML = loggedMachineHtml(week, dayIdx, exIdx, log);
 }
 
+// The other sets at that weight were on it too, so one tap is enough.
 function loggedOnMachine(week, dayIdx, exIdx) {
-  saveLog(week, dayIdx, exIdx, 'weightUsed', state.logs[getLogKey(week, dayIdx, exIdx)].weightUsed);
+  saveFocused(week, dayIdx, exIdx);
+  const key = getLogKey(week, dayIdx, exIdx);
+  const { weightUsed } = entryAt(key, shownSet(key));
+  loggedSets(key).forEach((s, set) => {
+    if (s.weightUsed === weightUsed && !s.machine) saveLog(week, dayIdx, exIdx, 'weightUsed', weightUsed, set);
+  });
   showLoggedMachine(week, dayIdx, exIdx);
 }
 
 function clearExerciseLog(week, dayIdx, exIdx) {
-  if (!confirm('Clear the logged weight, reps, and RPE for this exercise?')) return;
-  delete state.logs[getLogKey(week, dayIdx, exIdx)];
+  if (!confirm('Clear all logged sets for this exercise?')) return;
+  const key = getLogKey(week, dayIdx, exIdx);
+  delete state.logs[key];
+  delete activeSets[key];
+  delete shownRows[key];
   saveState();
   render();
 }
@@ -3289,6 +3594,7 @@ function clearDayLogs(week, dayIdx) {
   Object.keys(state.logs).forEach((key) => {
     if (key.startsWith(prefix)) delete state.logs[key];
   });
+  forgetRows(prefix);
   saveState();
   render();
 }
@@ -3404,6 +3710,7 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
       <label id="edit-machine-label">Machine (all weeks)</label>
       <div id="edit-machine"></div>
     </div>
+    <label class="form-check ${ex.lift ? 'hidden' : ''}" id="edit-sides-group"><input type="checkbox" id="edit-sides" ${!isNew && isEachSide(ex) ? 'checked' : ''} /> Log left and right arm separately (all weeks)</label>
     <div class="form-group note-field" id="edit-note-group">
       <div class="note-field-head">
         <label for="edit-note">Note (equipment, etc.)</label>
@@ -3635,6 +3942,7 @@ function askInModal(title, html) {
 }
 
 function finishProgression({ links, schemes }, customExercises, message, more = {}) {
+  forgetRows();
   flushPendingSave();
   const data = { links, customExercises, ...more };
   state.links = links;
@@ -3796,8 +4104,12 @@ function saveModalExercise() {
   if (target > 0 || old.targetKg != null) newEx.targetKg = target > 0 ? target : null;
   if (topPart > 0 || percentOfTop(old) != null) newEx.percentOfTop = topPart > 0 ? topPart / 100 : null;
 
+  if (mode === 'edit' && ['sets', 'reps'].some((f) => String(newEx[f] ?? '') !== String(old[f] ?? ''))) writeOutSets(getLogKey(week, dayIdx, exIdx));
   if (!lift) saveE1rm(name, decimal('edit-e1rm'), mode);
   if (!lift && state.editing.machinePicked) chooseMachine(name, state.editing.machineId);
+  const sides = document.getElementById('edit-sides');
+  const lostByRename = mode === 'edit' && name !== old.name && sides.checked && !isEachSide(newEx);
+  if (!lift && (sides.checked !== sides.defaultChecked || lostByRename)) saveEachSide(name, sides.checked);
   if (trackedSel === '__new__') saveState();
   if (mode === 'edit' && saveWithProgression(newEx, old)) return;
 
@@ -3853,6 +4165,7 @@ function resetDayCustom(week, dayIdx) {
   if (!confirm('Reset this day to the original program exercises? Custom changes and this day\'s logs for custom slots will be lost.')) return;
   const key = `${week}-${dayIdx}`;
   delete state.customExercises[key];
+  forgetRows(`${week}-${dayIdx}-`);
   // Optionally clear logs for this day
   Object.keys(state.logs).forEach(k => {
     if (k.startsWith(`${week}-${dayIdx}-`)) delete state.logs[k];
@@ -4054,6 +4367,7 @@ async function loadUserProfileContext(uid) {
   }
   if (!IS_NATIVE) reopenBoardAfterReload(uid);
   watchMachines(uid);
+  watchExerciseDetails(uid);
 }
 
 // Startup shows the cached profile list immediately; this picks up changes made on other devices.
@@ -4161,6 +4475,9 @@ async function init() {
         stopWatchingUserDoc();
         stopWatchingProfile();
         stopWatchingMachines();
+        state.detailsUnsubscribe?.();
+        state.detailsUnsubscribe = null;
+        state.exerciseDetails = {};
         state.profileId = null;
         state.profiles = [];
         state.view = 'auth';

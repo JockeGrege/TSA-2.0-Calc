@@ -150,6 +150,9 @@ export function originalLibrary(program) {
 }
 
 // ========== A PROFILE'S OWN EXERCISES ==========
+// The id an exercise has by its name, the same as on the board.
+export const exerciseIdOf = (name, program) => originalLibrary(program).exercises.find((e) => e.name === name)?.id ?? `ex-${slug(name)}`;
+
 const isArmwrestling = (name) => /\bAW\b|\bcupping\b/i.test(name);
 
 // What an armwrestling scheme does when the notes don't say.

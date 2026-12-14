@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import vm from 'node:vm';
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
-const APP_SOURCE = read('app.js');
+const APP_SOURCE = `${read('sets.js')}\n${read('app.js')}`;
 const PROGRAM_JSON = read('program_data.json');
 
 export { sleep };
@@ -21,6 +21,9 @@ function fakeElement() {
     },
     addEventListener() {},
     contains: () => false,
+    querySelector: () => fakeElement(),
+    querySelectorAll: () => [],
+    get parentElement() { return fakeElement(); },
     focus() {},
     dataset: {},
     style: {},
@@ -48,9 +51,9 @@ export function profile(overrides = {}) {
 // search: the page's query string, e.g. a share link's.
 // signedIn: false opens the app without an account, as a share link's visitor may.
 // device: what the browser's localStorage holds from earlier visits.
-// machines: the account's machines. signupOpen: the site lets people create an account.
+// machines: the account's machines. details: what's chosen for its exercises, by id. signupOpen: the site lets people create an account.
 // slow: { id: ms } delays the first data of a profile. fire(type) triggers a window or document event.
-export async function startApp({ profiles, online = true, slow = {}, search = '', signedIn = true, device = {}, machines = [], signupOpen = false }) {
+export async function startApp({ profiles, online = true, slow = {}, search = '', signedIn = true, device = {}, machines = [], details = {}, signupOpen = false }) {
   const stored = structuredClone(profiles);
   const elements = {};
   const element = (id) => (elements[id] ??= fakeElement());
@@ -86,6 +89,8 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
     listProfiles: async () => list(),
     setCurrentProfileId: async () => {},
     listSchemes: async () => [],
+    watchExerciseDetails: (uid, callback) => { callback(structuredClone(details)); return () => {}; },
+    saveExerciseDetails: async (uid, id, values) => { details[id] = { ...details[id], ...values }; },
     watchMachines: (uid, callback) => { callback(structuredClone(machines)); return () => {}; },
     loadProfileData: async (uid, id) => structuredClone(stored[id]),
     async setLinkSharing(uid, id, on) {
