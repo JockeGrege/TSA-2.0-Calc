@@ -1227,6 +1227,11 @@ input.rpe-red {
 .earned:empty { display: none; }
 .earned p { margin: 0; }
 .earned .note { margin-top: 4px; }
+#edit-raised:empty { display: none; }
+.earned-weeks { display: grid; gap: 10px; margin: 12px 0; }
+.earned-weeks label { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.earned-weeks input { width: 20px; height: 20px; flex: none; margin: 0; accent-color: var(--accent); }
+.earned-weeks small { margin-left: 8px; color: var(--text-muted); }
 .earned-buttons { display: flex; gap: 8px; margin-top: 12px; }
 .earned-buttons .btn { flex: 1; margin: 0; }
 .earned-undo { padding: 4px 0; border: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }

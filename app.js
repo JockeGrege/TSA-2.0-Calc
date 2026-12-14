@@ -125,7 +125,8 @@ const state = {
   detailsUnsubscribe: null,
   // "week-dayIdx-exIdx" -> { weightUsed, repsDone, rpe }. On a machine also { machine, realKg, plates }: its id, what weightUsed, the
   // machine's number, was in real weight then, and the plates on top of it, such as [1.25]. realKg includes them.
-  // With sets: see sets.js. These fields are then the best set's. keptAt: an earned weight the person said "Not now" to.
+  // With sets: see sets.js. These fields are then the best set's. keptAt and keptLift: an earned weight the
+  // person said "Not now" to, and a lift they've answered about adjusting the coming weeks to it.
   logs: {},
   editing: null, // { week, dayIdx, exIdx } or 'add'
 
@@ -3277,10 +3278,19 @@ function writeOutSets(key) {
 
 const entryAt = (key, set) => loggedSets(key)[set] || {};
 
+// What the person already answered, which stays when a set changes.
+const keptOf = ({ keptAt, keptLift } = {}) => ({ ...(keptAt ? { keptAt } : {}), ...(keptLift ? { keptLift } : {}) });
+
+function setKept(key, kept) {
+  if (!state.logs[key]) return;
+  const { keptAt, keptLift, ...log } = state.logs[key];
+  state.logs[key] = { ...log, ...keptOf(kept) };
+  saveState();
+}
+
 function putEntry(key, set, entry) {
   const log = withSet({ sets: loggedSets(key) }, set, entry, setStrength);
-  const { keptAt } = state.logs[key] || {};
-  if (log) state.logs[key] = { ...log, ...(keptAt ? { keptAt } : {}) };
+  if (log) state.logs[key] = { ...log, ...keptOf(state.logs[key]) };
   else delete state.logs[key];
   saveState();
 }
@@ -3494,7 +3504,7 @@ function removeSet(week, dayIdx, exIdx) {
 
 // ========== EARNING MORE WEIGHT ==========
 let progressions = null; // { uid, earned, schemes }: earned.js and the person's own progressions, once loaded. Until then the cards suggest nothing
-const lastRaise = {}; // profile and log key -> { kg, changes: [{ key, kg }], earning }, to undo a weight taken over since the app was opened
+const lastRaise = {}; // profile and log key -> { weeks, changes: [{ key, kg, from }], raised }, to undo a weight taken over since the app was opened
 
 async function loadProgressions() {
   const { user } = state;
@@ -3512,15 +3522,26 @@ async function loadProgressions() {
 const raisedKey = (key) => `${state.profileId} ${key}`;
 
 function earnedOn(week, dayIdx, exIdx) {
-  if (state.readOnly || !machineMath || !state.machineList || progressions?.uid !== state.user?.uid) return null;
+  const choice = state.earning[exerciseName(getExercises(week, dayIdx)[exIdx].name)];
+  return choice?.on ? workOut('earnedWeight', [week, dayIdx, exIdx], { step: choice.step, raised: choice.raised }) : null;
+}
+
+// What the RPE of the first set says about the coming weeks. Only for exercises with an e1RM.
+function fromLift(week, dayIdx, exIdx) {
   const ex = getExercises(week, dayIdx)[exIdx];
-  const choice = state.earning[exerciseName(ex.name)];
-  if (!choice?.on) return null;
+  if (!e1rmOf(ex)) return null;
+  const { on = false, raised = {} } = state.earning[exerciseName(ex.name)] || {};
+  return workOut('weightsFromLift', [week, dayIdx, exIdx], { part: (reps, rpe) => RPE_CHART[String(rpe)]?.[reps - 1], raised, earns: on });
+}
+
+function workOut(what, at, more) {
+  if (state.readOnly || !machineMath || !state.machineList || progressions?.uid !== state.user?.uid) return null;
+  const [week, dayIdx, exIdx] = at;
   try {
-    return progressions.earned.earnedWeight({
-      profile: state, program: PROGRAM, schemes: progressions.schemes, at: [week, dayIdx, exIdx],
-      sets: (at) => loggedSets(at.join('-')), real: loggedRealKg, machine: machineOf(ex), step: choice.step,
-      suggested: ([w, d, i]) => suggestedWeight(getExercises(w, d), i)
+    return progressions.earned[what]({
+      profile: state, program: PROGRAM, schemes: progressions.schemes, at,
+      sets: (of) => loggedSets(of.join('-')), real: loggedRealKg, machine: machineOf(getExercises(week, dayIdx)[exIdx]),
+      suggested: ([w, d, i]) => suggestedWeight(getExercises(w, d), i), ...more
     });
   } catch (e) {
     console.warn('Could not work out what was earned', e); // the card works without it
@@ -3539,7 +3560,7 @@ function weekList(weeks) {
 function earnedHtml(week, dayIdx, exIdx) {
   const key = getLogKey(week, dayIdx, exIdx);
   const earned = earnedOn(week, dayIdx, exIdx);
-  if (!earned) return '';
+  if (!earned || (earned.kind === 'more' && Number(state.logs[key]?.keptAt) >= earned.kg)) return liftHtml(week, dayIdx, exIdx);
   const at = `${week},${dayIdx},${exIdx}`;
   const name = escapeHtml(earned.exercise);
   const machine = machineOf(getExercises(week, dayIdx)[exIdx]);
@@ -3551,7 +3572,6 @@ function earnedHtml(week, dayIdx, exIdx) {
     const undo = lastRaise[raisedKey(key)] ? ` <button class="earned-undo" onclick="undoEarned(${at})">Undo</button>` : '';
     return `<p>You've earned more. Week ${earned.week} is planned at ${weight(earned.kg)}.${undo}</p>`;
   }
-  if (Number(state.logs[key]?.keptAt) >= earned.kg) return '';
   const weeks = earned.raise.map((r) => r.week);
   const more = earned.added > earned.step + 0.05 ? `That's +${earned.added} kg real, your step is ${earned.step}: the machine has nothing in between. ` : '';
   const light = earned.light.length ? ` ${weekList(earned.light.map((l) => l.week)).replace('w', 'W')} stay${earned.light.length > 1 ? '' : 's'} light.` : '';
@@ -3559,6 +3579,26 @@ function earnedHtml(week, dayIdx, exIdx) {
   return `<p>You've earned more: ${weight(earned.kg)} next time</p>
     <p class="note">${more}Changes ${weekList(weeks)}.${light}${e1rm}</p>
     <div class="earned-buttons"><button class="btn btn-primary" onclick="useEarned(${at})">Use</button><button class="btn btn-secondary" onclick="keepWeight(${at})">Not now</button></div>`;
+}
+
+// "35 kg × 5 at RPE 8", to tell whether a lift is still the one the person said "Not now" to.
+const liftText = ({ used, reps, rpe }) => `${used} kg × ${reps} at RPE ${rpe}`;
+
+function liftHtml(week, dayIdx, exIdx) {
+  const key = getLogKey(week, dayIdx, exIdx);
+  const at = `${week},${dayIdx},${exIdx}`;
+  const ex = getExercises(week, dayIdx)[exIdx];
+  const lift = fromLift(week, dayIdx, exIdx);
+  if (!lift || state.logs[key]?.keptLift === liftText(lift)) {
+    const last = lastRaise[raisedKey(key)];
+    return last ? `<p>${weekList(last.weeks).replace('w', 'W')} changed. <button class="earned-undo" onclick="undoEarned(${at})">Undo</button></p>` : '';
+  }
+  const machine = machineOf(ex);
+  const weight = (kg) => (machine && machineWeightHtml(machine, kg)) || `<strong>${escapeHtml(kg)}</strong> kg`;
+  return `<p>You did ${escapeHtml(liftText(lift))}${machine ? ' (real)' : ''}. Adjust the coming weeks to this lift?</p>
+    <div class="earned-weeks">${lift.weeks.map((w) => `<label><input type="checkbox" value="${escapeHtml(w.key)}" ${w.pick ? 'checked' : ''} /><span>Week ${w.week}: ${weight(w.kg)}<small>was ${escapeHtml(w.now)} kg${machine ? ' real' : ''}</small></span></label>`).join('')}</div>
+    <p class="note">Worked out for each week's own reps and RPE. The e1RM (${escapeHtml(e1rmOf(ex))} kg) stays as it is, and you can go back to it in Edit.</p>
+    <div class="earned-buttons"><button class="btn btn-primary" onclick="useLift(${at})">Adjust</button><button class="btn btn-secondary" onclick="keepWeight(${at})">Not now</button></div>`;
 }
 
 // Also the other cards: a back-off's sets can decide what the top set earned.
@@ -3584,29 +3624,45 @@ function saveTargets(data) {
   window.Firebase.saveProfileData(state.user.uid, state.profileId, data, { waitForServer: false });
 }
 
-function useEarned(week, dayIdx, exIdx) {
-  const earned = earnedOn(week, dayIdx, exIdx);
-  if (earned?.kind !== 'more') return;
-  const { kg, raise } = earned;
-  const data = progressions.earned.changeTargets(state, PROGRAM, progressions.schemes, [week, dayIdx, exIdx], raise.map(({ key }) => ({ key, kg })));
+// Gives the weeks in changes ({ week, key, kg, before }) their new weight, and keeps what they had.
+function raiseWeeks(week, dayIdx, exIdx, changes) {
+  const data = progressions.earned.changeTargets(state, PROGRAM, progressions.schemes, [week, dayIdx, exIdx], changes.map(({ key, kg }) => ({ key, kg })));
   if (!data) return;
   const name = exerciseName(getExercises(week, dayIdx)[exIdx].name);
-  const choice = state.earning[name];
-  // What a week had before its first raise is what it goes back to.
-  const raised = Object.fromEntries(raise.map(({ key, before }) => [key, { kg, before: choice.raised[key]?.kg === before && before != null ? choice.raised[key].before : before }]));
-  lastRaise[raisedKey(getLogKey(week, dayIdx, exIdx))] = { kg, changes: raise.map(({ key, before }) => ({ key, kg: before })), raised: choice.raised };
+  const choice = { on: false, step: null, raised: {}, ...state.earning[name] };
+  // What a week had before its first change is what it goes back to.
+  const raised = Object.fromEntries(changes.map(({ key, kg, before }) => [key, { kg, before: choice.raised[key]?.kg === before && before != null ? choice.raised[key].before : before }]));
+  lastRaise[raisedKey(getLogKey(week, dayIdx, exIdx))] = { weeks: changes.map((c) => c.week), changes: changes.map(({ key, kg, before }) => ({ key, kg: before, from: kg })), raised: choice.raised };
   saveTargets({ ...data, earning: { ...state.earning, [name]: { ...choice, raised: { ...choice.raised, ...raised } } } });
   showEarned(week, dayIdx);
-  showToast(`${weekList(raise.map((r) => r.week)).replace('w', 'W')} changed to ${kg} kg real`);
+  const weights = [...new Set(changes.map((c) => c.kg))];
+  showToast(`${weekList(changes.map((c) => c.week)).replace('w', 'W')} changed${weights.length > 1 ? '' : ` to ${weights[0]} kg real`}`);
+}
+
+function useEarned(week, dayIdx, exIdx) {
+  const earned = earnedOn(week, dayIdx, exIdx);
+  if (earned?.kind === 'more') raiseWeeks(week, dayIdx, exIdx, earned.raise.map((r) => ({ ...r, kg: earned.kg })));
+}
+
+function useLift(week, dayIdx, exIdx) {
+  const lift = fromLift(week, dayIdx, exIdx);
+  const ticked = [...document.querySelectorAll(`#earned-${getLogKey(week, dayIdx, exIdx)} input:checked`)].map((el) => el.value);
+  const changes = lift?.weeks.filter((w) => ticked.includes(w.key)) || [];
+  if (!changes.length) return showToast('Choose at least one week');
+  raiseWeeks(week, dayIdx, exIdx, changes);
+  setKept(getLogKey(week, dayIdx, exIdx), { ...keptOf(state.logs[getLogKey(week, dayIdx, exIdx)]), keptLift: liftText(lift) }); // so the weeks that were left out aren't asked again
+  showEarned(week, dayIdx);
 }
 
 // Only the weeks that still have that weight: one that was changed or logged since stays as it is.
 function undoEarned(week, dayIdx, exIdx) {
   const key = raisedKey(getLogKey(week, dayIdx, exIdx));
-  const { kg, changes, raised } = lastRaise[key];
+  const { changes, raised } = lastRaise[key];
   const name = exerciseName(getExercises(week, dayIdx)[exIdx].name);
-  const data = progressions.earned.changeTargets(state, PROGRAM, progressions.schemes, [week, dayIdx, exIdx], changes, kg);
+  const data = progressions.earned.changeTargets(state, PROGRAM, progressions.schemes, [week, dayIdx, exIdx], changes);
   delete lastRaise[key];
+  const log = getLogKey(week, dayIdx, exIdx);
+  setKept(log, { ...keptOf(state.logs[log]), keptLift: null });
   if (data) saveTargets({ ...data, earning: { ...state.earning, [name]: { ...state.earning[name], raised } } });
   showEarned(week, dayIdx);
   showToast(data ? 'The weeks are as they were' : 'Those weeks have changed since, so nothing was undone', 3000);
@@ -3625,9 +3681,8 @@ function lowerRaisedWeeks() {
   const { week, dayIdx, exIdx } = state.editing;
   const name = exerciseName(getExercises(week, dayIdx)[exIdx].name);
   const weeks = raisedWeeks();
-  let now = state;
-  weeks.forEach(({ key, kg, before }) => { now = { ...now, ...progressions.earned.changeTargets(now, PROGRAM, progressions.schemes, [week, dayIdx, exIdx], [{ key, kg: before }], kg) }; });
-  saveTargets({ customExercises: now.customExercises, links: now.links, earning: { ...state.earning, [name]: { ...state.earning[name], raised: {} } } });
+  const data = progressions.earned.changeTargets(state, PROGRAM, progressions.schemes, [week, dayIdx, exIdx], weeks.map(({ key, kg, before }) => ({ key, kg: before, from: kg })));
+  saveTargets({ ...data, earning: { ...state.earning, [name]: { ...state.earning[name], raised: {} } } });
   closeModal();
   render();
   showToast(`${weekList(weeks.map((w) => w.week)).replace('w', 'W')} ${weeks.length > 1 ? 'have' : 'has'} the weight from before again`, 3000);
@@ -3636,18 +3691,19 @@ function lowerRaisedWeeks() {
 function keepWeight(week, dayIdx, exIdx) {
   const key = getLogKey(week, dayIdx, exIdx);
   const earned = earnedOn(week, dayIdx, exIdx);
-  if (earned?.kind !== 'more') return;
-  const { keptAt } = state.logs[key];
-  const set = (kg) => {
-    if (!state.logs[key]) return;
-    const { keptAt: _, ...log } = state.logs[key];
-    state.logs[key] = kg ? { ...log, keptAt: kg } : log;
-    saveState();
+  const lift = fromLift(week, dayIdx, exIdx);
+  const earnedMore = earned?.kind === 'more' && !(Number(state.logs[key].keptAt) >= earned.kg);
+  if (!earnedMore && !lift) return;
+  // Not now to more weight is also Not now to what the same lift says about the weeks.
+  const kept = { ...(earnedMore ? { keptAt: earned.kg } : {}), ...(lift ? { keptLift: liftText(lift) } : {}) };
+  const before = keptOf(state.logs[key]);
+  const set = (answers) => {
+    setKept(key, answers);
     showEarned(week, dayIdx);
   };
-  set(earned.kg);
+  set({ ...before, ...kept });
   const { profileId } = state;
-  showToast('The plan stays as it is', 5000, { label: 'Undo', run: () => { if (state.profileId === profileId) set(keptAt); } });
+  showToast('The plan stays as it is', 5000, { label: 'Undo', run: () => { if (state.profileId === profileId) set(before); } });
 }
 
 // ========== A WEIGHT ON A MACHINE ==========
@@ -3994,9 +4050,9 @@ function earningFieldHtml(ex, e1rm) {
           <label for="edit-step">How much to add, real kg</label>
           <input type="text" inputmode="decimal" id="edit-step" placeholder="1" value="${step ?? ''}" />
           ${e1rm ? `<p class="note">The e1RM (${escapeHtml(e1rm)} kg) gives this exercise its weights now. A week you raise gets a weight of its own instead. The e1RM is kept, so you can go back to it here.</p>` : ''}
-          <div id="edit-raised"></div>
         </div>
       </div>
+      <div id="edit-raised" class="form-group"></div>
     </div>`;
 }
 
@@ -4115,7 +4171,7 @@ async function showProgressionInForm(editing) {
     const raised = progressions ? raisedWeeks() : [];
     if (raised.length) {
       const followsE1rm = raised.every((r) => r.before === null) && e1rmOf(getExercises(week, dayIdx)[exIdx]);
-      document.getElementById('edit-raised').innerHTML = `<button type="button" class="btn btn-secondary btn-block mt-2" onclick="lowerRaisedWeeks()">${followsE1rm ? 'Go back to the e1RM' : 'Go back to the weights from before'} in ${weekList(raised.map((r) => r.week))}</button>`;
+      document.getElementById('edit-raised').innerHTML = `<button type="button" class="btn btn-secondary btn-block" onclick="lowerRaisedWeeks()">${followsE1rm ? 'Go back to the e1RM' : 'Go back to the weights from before'} in ${weekList(raised.map((r) => r.week))}</button>`;
     }
   } catch (e) {
     console.warn('Could not load the progression', e);

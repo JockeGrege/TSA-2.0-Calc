@@ -188,3 +188,84 @@ test('choices from a file are checked', async () => {
   const { state } = await start({ earning: { A: { on: 'yes', step: '<b>', raised: { '"><': { kg: 1 }, '2-0-0': { kg: 5, before: 'x' } } }, B: null } });
   same(state.earning, { A: { on: false, step: null, raised: { '2-0-0': { kg: 5, before: null } } } });
 });
+
+// The owner's own example: 37.5 x 5 at RPE 9 is an e1RM of 44.8, so 5 at RPE 8 is 36.5. It turned out to be 35.
+const fromE1rm = (more = {}) => ({ customExercises: block((i) => line(i < 4 ? '5-7' : '3-5', null, { intensity: 'RPE 8', rpe: 8 })), e1rms: { [NAME]: 44.8 }, earning: {}, ...more });
+const lifted = (weightUsed, rpe) => [{ weightUsed, rpe }];
+
+test('a lift at another weight than the e1RM gave: the weeks with the same reps follow it, and the e1RM stays', async () => {
+  const { app, state, stored, train, targets } = await start(fromE1rm());
+  train(1, 5, lifted('35', '8'));
+  const { weeks } = app.fromLift(1, 0, 0);
+  same(weeks.map((w) => [w.week, w.now, w.kg, w.pick]), [[2, 36.5, 35, true], [3, 36.5, 35, true], [4, 36.5, 35, true], [5, 38.5, 37, false], [6, 38.5, 37, false], [7, 38.5, 37, false], [8, 38.5, 37, false]]);
+  assert.match(app.earnedHtml(1, 0, 0), /You did 35 kg × 5 at RPE 8\./);
+  app.raiseWeeks(1, 0, 0, weeks.filter((w) => w.pick));
+  same(targets(), [null, 35, 35, 35, null, null, null, null]);
+  assert.equal(stored.a.e1rms[NAME], 44.8);
+  assert.match(app.earnedHtml(1, 0, 0), /Weeks 2–4 changed\..*Undo/);
+  // A week later it's heavier than planned: the adjusted weeks move again, and still go back to the e1RM.
+  train(2, 5, lifted('35', '9'));
+  same(app.fromLift(2, 0, 0).weeks.filter((w) => w.pick).map((w) => [w.week, w.kg]), [[3, 34], [4, 34]]);
+  app.raiseWeeks(2, 0, 0, app.fromLift(2, 0, 0).weeks.filter((w) => w.pick));
+  same(targets().slice(1, 4), [35, 34, 34]);
+  same(state.earning[NAME].raised['3-0-0'], { kg: 34, before: null });
+  app.undoEarned(2, 0, 0);
+  same(targets().slice(1, 4), [35, 35, 35]);
+  await app.openEditModal(2, 0, 0);
+  await sleep(80);
+  app.lowerRaisedWeeks();
+  same(targets(), [null, 35, null, null, null, null, null, null]); // week 2 is trained
+});
+
+test('weeks left out are not asked about again for the same lift, until Undo', async () => {
+  const { app, state, train } = await start(fromE1rm());
+  train(1, 5, lifted('35', '8'));
+  app.raiseWeeks(1, 0, 0, app.fromLift(1, 0, 0).weeks.slice(0, 2));
+  app.setKept('1-0-0', { keptLift: '35 kg × 5 at RPE 8' }); // as useLift() does
+  assert.match(app.earnedHtml(1, 0, 0), /Weeks 2 and 3 changed/);
+  app.undoEarned(1, 0, 0);
+  assert.equal(state.logs['1-0-0'].keptLift, undefined);
+  assert.match(app.earnedHtml(1, 0, 0), /Adjust the coming weeks/);
+});
+
+test('the last week before the reps change adjusts the weeks after it', async () => {
+  const { app, train } = await start(fromE1rm());
+  train(4, 5, lifted('35', '8'));
+  same(app.fromLift(4, 0, 0).weeks.map((w) => [w.week, w.kg, w.pick]), [[5, 37, true], [6, 37, true], [7, 37, true], [8, 37, true]]);
+});
+
+test('nothing is asked when the lift went as planned, has no RPE, or another target is in the way', async () => {
+  const asks = async (sets, more, reps = 5) => { const { app, train } = await start(fromE1rm(more)); train(1, reps, sets); return app.earnedHtml(1, 0, 0) !== ''; };
+  assert.equal(await asks(lifted('36.5', '8')), false);
+  assert.equal(await asks(lifted('36.5', '8.5')), false); // half an RPE is within the guess
+  assert.equal(await asks(lifted('36.5', '9')), true);
+  assert.equal(await asks(lifted('35', '')), false);
+  assert.equal(await asks(lifted('35', '8'), { e1rms: {} }), false);
+  assert.equal(await asks(lifted('35', '8'), { customExercises: block(() => line('5-7', 36.5, { intensity: 'RPE 8', rpe: 8 })) }), false);
+  // More reps with the planned weight: double progression, if that's on.
+  assert.equal(await asks(lifted('36.5', '8'), {}, 7), true);
+  assert.equal(await asks(lifted('36.5', '8'), { earning: { [NAME]: { on: true } } }, 6), false);
+});
+
+test('Not now to a lift stays until the lift changes', async () => {
+  const { app, state, train } = await start(fromE1rm());
+  train(1, 5, lifted('35', '8'));
+  app.keepWeight(1, 0, 0);
+  assert.equal(app.earnedHtml(1, 0, 0), '');
+  app.saveLog(1, 0, 0, 'hold', '9', 0);
+  assert.equal(app.earnedHtml(1, 0, 0), '');
+  app.saveLog(1, 0, 0, 'rpe', '9', 0);
+  assert.match(app.earnedHtml(1, 0, 0), /at RPE 9/);
+  assert.ok(state.logs['1-0-0'].keptLift);
+});
+
+test('adjusted weeks are the base for double progression, and back-offs follow them', async () => {
+  const lines = () => [line('5-7', null, { name: `${NAME} - top set`, sets: '1', intensity: 'RPE 8', rpe: 8 }), line('8-10', null, { name: `${NAME} - back-off`, sets: '2', percentOfTop: 0.85 })];
+  const { app, state, train } = await start(fromE1rm({ customExercises: block(lines), earning: { [NAME]: { on: true } } }));
+  train(1, 5, lifted('35', '8'));
+  app.raiseWeeks(1, 0, 0, app.fromLift(1, 0, 0).weeks.filter((w) => w.pick));
+  assert.match(app.targetHtml(state.customExercises['2-0'], 1), /<strong>30<\/strong> kg real, 85% of top set/); // 85% of 35
+  train(2, 7, lifted('35', '8'));
+  train(2, 10, [{}, {}], 1);
+  assert.match(app.earnedHtml(2, 0, 0), /earned more.*36<\/strong>/);
+});
