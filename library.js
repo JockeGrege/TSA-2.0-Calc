@@ -256,7 +256,7 @@ function differentReps(base, weeks) {
 }
 
 // ========== A PROFILE'S OWN CHOICES ==========
-// stored: the profile's links field, { exerciseId: { schemeId, own, repeated } }, for exercises the person connected to another
+// stored: the profile's links field, { exerciseId: { schemeId, own, repeated, from } }, for exercises the person connected to another
 // scheme than the one their program gives. own: what the exercise does differently, see ownValues(). An own scheme that started
 // as a worked-out one has that one's id in "from".
 // A scheme that no longer exists is ignored, which takes the exercise back to what its program gives.
@@ -274,7 +274,7 @@ export function applyChoices(found, stored, available) {
       const valid = Object.entries(fields).filter(([name, { base }]) => current && stable(current[name] ?? null) === stable(base));
       if (valid.length) overrides[key] = Object.fromEntries(valid.map(([name, { own }]) => [name, own]));
     }
-    return { exerciseId: link.exerciseId, schemeId: scheme.id, overrides, chosen: true, ...(repeated.length ? { repeated } : {}) };
+    return { exerciseId: link.exerciseId, schemeId: scheme.id, overrides, chosen: true, ...(repeated.length ? { repeated } : {}), ...(startWeek(choice.from) ? { from: choice.from } : {}) };
   });
   const used = new Set(links.map((l) => l.schemeId));
   return { exercises: found.exercises, schemes: found.schemes.filter((s) => used.has(s.id)), links };
@@ -386,6 +386,9 @@ export function blockWeeks(scheme, repeated = []) {
     return w.week === again ? [w, ...later] : later;
   }), weeks).sort((a, b) => a.week - b.week);
 }
+
+// The week an exercise was added in, from a profile or a file: null if it's there from the start.
+export const startWeek = (week) => (Number.isInteger(week) && week > 1 && week <= TEST_WEEK ? week : null);
 
 // Which weeks were repeated, from a profile or a file.
 export const repeatedWeeks = (list) => (Array.isArray(list) ? list.filter((w) => Number.isInteger(w) && w >= 1 && w < BLOCK_WEEKS).slice(0, 50) : []);

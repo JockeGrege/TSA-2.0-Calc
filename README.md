@@ -31,7 +31,7 @@ Anvil is a mobile-first progressive web app for the **TSA Intermediate Approach 
 ### Customization
 - **Repeat a week**: Do a week again for one exercise (in its Edit form, or its panel on the board). Everything after it comes a week later, with its targets and notes, and you see what moves first. Week 9 stays, logged weeks are never moved, and it can be undone until the app is closed. Not for squat, bench, deadlift and the original progressions.
 - **Edit any exercise**: Change name, sets, reps, intensity, type (percentage / RPE / other), which 1RM it references (hidden on a custom profile without SBD tracking, since there's no 1RM to reference), and a free-text note (e.g. equipment used) shown in small text under the exercise name. An exercise that follows a progression can be moved to another one here, and a change can count for that week only or go into the progression.
-- **Add accessory movements**: Name them, set sets/reps/RPE, etc.
+- **Add accessory movements**: Name them, set sets/reps/RPE, etc. Or choose a progression: the exercise then goes into every week it has, from the week you're in, and you see which inputs that gives before anything is added.
 - **Remove exercises**.
 - **Reset individual days** back to the original program template.
 - All customizations and logs persist per profile and sync to your account.

@@ -18,7 +18,7 @@ const armProfile = () => profile({
     '1-0-1': { weightUsed: '10', sets: [{ weightUsed: '10', repsDone: '8', done: true, machine: 'old-gym' }] }
   },
   machines: { 'Back Pressure': 'cable' },
-  links: { 'ex-back-pressure': { schemeId: 'own-1', own: { '1-0-0': { rpe: { base: null, own: 8 } } }, repeated: [3] } },
+  links: { 'ex-back-pressure': { schemeId: 'own-1', own: { '1-0-0': { rpe: { base: null, own: 8 } } }, repeated: [3], from: 2 } },
   boardLayout: { 'ex-back-pressure': { x: 1, y: 2 }, 'block:accessory': { x: 0, y: 920 } },
   plateSettings: { barbellKg: 20 },
   shareCode: 'secret-code',
@@ -160,6 +160,7 @@ test('what changed since becomes a copy, and the new profile points to it everyw
   assert.equal(p.links['ex-back-pressure'].schemeId, s.id);
   assert.deepEqual(p.links['ex-back-pressure'].own, { '1-0-0': { rpe: { base: null, own: 8 } } });
   assert.deepEqual(p.links['ex-back-pressure'].repeated, [3]);
+  assert.equal(p.links['ex-back-pressure'].from, 2);
   assert.equal(p.machines['Back Pressure'], m.id);
   assert.equal(p.logs['1-0-0'].machine, m.id);
   assert.equal(p.logs['1-0-0'].sets[0].machine, m.id);
@@ -210,6 +211,7 @@ test("a file can't bring in anything the app wouldn't make", () => {
   f.library.exercises = { [bad]: { name: 'x', sides: 'each' }, 'ex-ok': { name: 'ok', sides: bad } };
   f.boardLayout = { [bad]: { x: 1, y: 1 }, 'ex-back-pressure': { x: bad, y: 1 }, 'ex-ok': { x: 1, y: 2, z: bad } };
   f.links['ex-back-pressure'].repeated = [bad, 0, 9, 2.5];
+  f.links['ex-back-pressure'].from = bad;
   f.links['ex-back-pressure'].own = { [bad]: {}, '1-0-0': { kind: { base: bad, own: bad }, [bad]: { base: 1, own: 1 } } };
   f.links['ex-rising'] = null;
   const { library, profile: p } = planImport(f, empty(), program, ids());

@@ -74,7 +74,7 @@ export function planWorkouts(profile, program, graph, { only = null, sets = null
   const places = {};
 
   for (const link of graph.links) {
-    const live = link.chosen && (!only || only.includes(link.exerciseId));
+    const chosen = link.chosen && (!only || only.includes(link.exerciseId));
     const exercise = graph.exercises.find((e) => e.id === link.exerciseId);
     const scheme = graph.schemes.find((s) => s.id === link.schemeId);
     const { name, entries } = collected.get(exercise.name);
@@ -95,6 +95,7 @@ export function planWorkouts(profile, program, graph, { only = null, sets = null
     };
 
     for (const week of weekNumbers) {
+      const live = chosen && week >= (link.from ?? 1); // not in the weeks before the exercise was added
       const sessions = planned.get(week)?.sessions ?? [];
       const { matched, unused } = matchDays(sessions, daysIn(week), () => nearestDays(week, weekNumbers, daysIn), program[week].days.length);
       if (live && !sets) unused.forEach((dayIdx) => slots.filter((s) => s.week === week && s.dayIdx === dayIdx).forEach((s) => remove(week, dayIdx, s.slot)));
@@ -154,6 +155,66 @@ export function planWorkouts(profile, program, graph, { only = null, sets = null
     customExercises[key] = after;
   }
   return { changes, kept, data: { customExercises, logs }, undo, places };
+}
+
+// ========== ADDING AN EXERCISE ==========
+// An exercise that isn't in the profile yet, with a progression: its lines go on the given day, from the given week on. line: what
+// was filled in, { name, note, trackedId }.
+// Returns { error }, or { exercise, changes (as in planWorkouts), kinds: the kinds of sets it has on one day, data, schemes, undo }: what
+// to save, and what to give undoAdd().
+export function addWithProgression(profile, program, ownSchemes, { week, dayIdx, line, schemeId }, newId = uuid) {
+  const { name } = splitName(line.name.trim());
+  const before = resolveProfile(profile, program, ownSchemes);
+  const there = before.found.exercises.find((e) => e.name.toLowerCase() === name.toLowerCase())
+    ?? before.links.map((l) => before.exercises.find((e) => e.id === l.exerciseId)).find((e) => e.name.toLowerCase() === name.toLowerCase());
+  if (there) return { error: `${there.name} is already in this profile. Open it in Edit to choose its progression.` };
+
+  // A line that can't be mistaken for another exercise's sets, which the progression then fills in.
+  const key = dayKey(week, dayIdx);
+  const day = profile.customExercises?.[key] || program[week].days[dayIdx].exercises;
+  const blank = { name, sets: '', reps: 'new', intensity: '', type: 'other', percent: null, rpe: null, lift: null, note: line.note || '', trackedId: line.trackedId ?? null };
+  const started = { ...profile, customExercises: { ...profile.customExercises, [key]: [...day, blank] } };
+  const { id } = resolveProfile(started, program, ownSchemes).exercises.find((e) => e.name === name);
+  if (before.links.some((l) => l.exerciseId === id)) return { error: `The name ${name} is too much like one that's already in this profile.` };
+  const { links, schemes } = connectExercises(started, program, ownSchemes, [id], schemeId, newId);
+  links[id] = { schemeId, ...links[id], ...(week > 1 ? { from: week } : {}) };
+  const linked = { ...started, links };
+  const plan = planWorkouts(linked, program, resolveProfile(linked, program, [...ownSchemes, ...schemes]), { only: [id] });
+
+  const scheme = [...ownSchemes, ...schemes, ...before.schemes].find((s) => s.id === links[id].schemeId);
+  const days = {};
+  const customExercises = { ...plan.data.customExercises };
+  for (const k of new Set([key, ...Object.keys(plan.undo)])) {
+    const was = profile.customExercises?.[k] ?? null;
+    const [w, d] = k.split('-').map(Number);
+    const count = (was || program[w].days[d].exercises).length;
+    const notes = scheme.weeks.find((x) => x.week === (blockWeeks(scheme).find((b) => b.week === w)?.repeats ?? w))?.sessions ?? [];
+    const note = line.note || (notes.length === 1 ? notes[0].note : notes.find((s) => s.day === d + 1)?.note) || '';
+    customExercises[k] = customExercises[k].map((l, i) => (i < count ? l : { ...l, note: line.note || l.note || note }));
+    days[k] = { before: was, after: customExercises[k], was: customExercises[k].map((_, i) => (i < count ? i : null)) };
+  }
+  return {
+    exercise: name,
+    changes: plan.changes.filter((c) => c.after).map((c) => ({ ...c, before: null })),
+    kinds: scheme.weeks.flatMap((w) => w.sessions).reduce((most, s) => (s.groups.length > most.length ? s.groups : most), []).map((g) => g.kind),
+    data: { customExercises, links }, schemes, undo: { days, id }
+  };
+}
+
+const INPUT_NAMES = { top: 'top set', backoff: 'back-offs', work: 'sets', test: 'max test' };
+const NUMBERS = ['no', 'one', 'two', 'three', 'four', 'five', 'six'];
+// What adding it does, for the person to agree to.
+export function addHtml({ exercise, changes, kinds }, exercises) {
+  const names = kinds.map((k) => INPUT_NAMES[k]);
+  const inputs = names.length > 1 ? `<p>This will create ${NUMBERS[names.length] ?? names.length} inputs on a day: ${names.slice(0, -1).join(', ')} and ${names.at(-1)}.</p>` : '';
+  return `${inputs}<div class="workout-changes">${changesHtml(changes, [...exercises, { id: changes[0]?.exerciseId, name: exercise }])}</div>`;
+}
+
+// Returns what to save, or null if one of those days was changed or logged since: then nothing is taken out.
+export function undoAdd(profile, { days, id }) {
+  const { data, left } = undoWorkouts(profile, days);
+  const { [id]: _, ...links } = profile.links || {};
+  return left ? null : { ...data, links };
 }
 
 // ========== DOING A WEEK AGAIN ==========
@@ -437,7 +498,7 @@ export function connectExercises(profile, program, ownSchemes, exerciseIds, sche
   exerciseIds.forEach((id) => {
     const to = target ?? (links[id]?.schemeId !== startedAs(id)?.id ? startedAs(id)?.id : null);
     if (!to || givenLink(id).schemeId === to) delete links[id];
-    else links[id] = choice(id, to);
+    else links[id] = { ...choice(id, to), ...(links[id]?.from ? { from: links[id].from } : {}) };
   });
   return { links, schemes };
 }

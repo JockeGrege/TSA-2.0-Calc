@@ -3,7 +3,7 @@
 // library: { schemes: [scheme], machines: [machine, picture included], exercises: { id: details }, colors: { schemeId: color } }
 //   Own schemes, machines and exercise details belong to the account, not to a profile (see firebase-init.js).
 
-import { exerciseIdOf, METHODS, originalLibrary, repeatedWeeks, resolveProfile, splitName, stable, TEST_WEEK } from './library.js';
+import { exerciseIdOf, METHODS, originalLibrary, repeatedWeeks, resolveProfile, splitName, stable, startWeek, TEST_WEEK } from './library.js';
 import { cleanMachine } from './machines.js';
 
 export const FILE_VERSION = 2; // 1: without links, machines, boardLayout and library
@@ -249,7 +249,7 @@ export function planImport(file, account, program, newId) {
 
   return {
     profile: {
-      links: Object.fromEntries(connected(choices, schemeFor).map(([id, to, choice]) => [id, { schemeId: schemeFor(to), ...(isObject(choice.own) ? { own: cleanOwn(choice.own) } : {}), ...(repeatedWeeks(choice.repeated).length ? { repeated: repeatedWeeks(choice.repeated) } : {}) }])),
+      links: Object.fromEntries(connected(choices, schemeFor).map(([id, to, choice]) => [id, { schemeId: schemeFor(to), ...(isObject(choice.own) ? { own: cleanOwn(choice.own) } : {}), ...(repeatedWeeks(choice.repeated).length ? { repeated: repeatedWeeks(choice.repeated) } : {}), ...(startWeek(choice.from) ? { from: choice.from } : {}) }])),
       machines: Object.fromEntries(connected(entries(file.machines), machineFor).map(([name, id]) => [name, machineFor(id)])),
       boardLayout: isObject(file.boardLayout) ? Object.fromEntries(entries(file.boardLayout).filter(([id, at]) => (isId(id) || isBlock(id) || schemes.ids.has(id)) && Number.isFinite(at?.x) && Number.isFinite(at?.y))
         .map(([id, { x, y }]) => [schemes.ids.get(id) ?? id, { x, y }])) : null,

@@ -4060,8 +4060,8 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
     </div>`;
   const e1rm = e1rmOf(ex);
   return `
-    ${isNew ? nameField : ''}
-    <div class="form-row">
+    ${isNew ? `${nameField}<div id="add-progression"></div>` : ''}
+    <div class="form-row" id="edit-sets-group">
       <div class="form-group">
         <label>Sets</label>
         <input type="text" id="edit-sets" placeholder="3" value="${escapeHtml(ex.sets || '')}" />
@@ -4071,11 +4071,11 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
         <input type="text" id="edit-reps" placeholder="10-12" value="${escapeHtml(ex.reps || '')}" />
       </div>
     </div>
-    <div class="form-group">
+    <div class="form-group" id="edit-intensity-group">
       <label>Intensity (e.g. 75%, RPE 7, or leave blank)</label>
       <input type="text" id="edit-intensity" placeholder="RPE 7" value="${escapeHtml(ex.intensity || '')}" />
     </div>
-    <div class="form-group">
+    <div class="form-group" id="edit-target-group">
       <label>Target weight, real kg</label>
       <input type="text" inputmode="decimal" id="edit-target" placeholder="${suggested ?? '—'}" value="${escapeHtml(ex.targetKg ?? (percentOfTop(ex) == null && suggested == null ? noteRealTarget(ex.note) : null) ?? '')}" />
     </div>
@@ -4103,7 +4103,7 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
         <label>% of top set</label>
         <input type="text" inputmode="decimal" id="edit-top" placeholder="85" value="${escapeHtml(percentOfTop(ex) == null ? '' : Math.round(percentOfTop(ex) * 1000) / 10)}" />
       </div>
-      <div class="form-group ${state.trackSbd === false ? 'hidden' : ''}">
+      <div class="form-group ${state.trackSbd === false ? 'hidden' : ''}" id="edit-lift-group">
         <label>Lift for load calc (optional)</label>
         <select id="edit-lift">
           <option value="" ${!ex.lift ? 'selected' : ''}>None (accessory)</option>
@@ -4113,7 +4113,7 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
         </select>
       </div>
       ${trackedLiftFormGroupHtml(ex.trackedId || null)}
-      <div class="form-group">
+      <div class="form-group" id="edit-type-group">
         <label>Type</label>
         <select id="edit-type">
           <option value="percentage" ${ex.type === 'percentage' ? 'selected' : ''}>Percentage of 1RM</option>
@@ -4232,6 +4232,12 @@ function openEditModal(week, dayIdx, exIdx) {
 }
 
 // ========== AN EXERCISE'S PROGRESSION ==========
+function schemeOptions(workouts, resolved, ownSchemes, current = null) {
+  const option = (s) => `<option value="${escapeHtml(s.id)}" ${s.id === current ? 'selected' : ''}>${escapeHtml(workouts.nameInList(s, ownSchemes))}</option>`;
+  return [['Armwrestling', 'armwrestling'], ['Other', 'accessory'], ['TSA originals', 'original']]
+    .map(([title, category]) => `<optgroup label="${title}">${resolved.schemes.filter((s) => s.category === category && (!s.archived || s.id === current)).map(option).join('')}</optgroup>`).join('');
+}
+
 // Which progression the exercise follows, at the top of the form. Filled in once it's loaded; until then the form works
 // as it does without one.
 async function showProgressionInForm(editing) {
@@ -4244,12 +4250,10 @@ async function showProgressionInForm(editing) {
     const found = workouts.progressionOf(state, PROGRAM, schemes, week, dayIdx, exIdx);
     if (!found) return;
     Object.assign(editing, { workouts, schemes, progression: found });
-    const groups = [['Armwrestling', 'armwrestling'], ['Other', 'accessory'], ['TSA originals', 'original']];
-    const option = (s) => `<option value="${escapeHtml(s.id)}" ${s.id === found.scheme.id ? 'selected' : ''}>${escapeHtml(workouts.nameInList(s, schemes))}</option>`;
     document.getElementById('edit-progression').innerHTML = `
       <div class="form-group">
         <label for="edit-scheme">Progression${found.locked ? ' (locked)' : ''}</label>
-        <select id="edit-scheme" ${found.locked ? 'disabled' : ''}>${groups.map(([title, category]) => `<optgroup label="${title}">${found.resolved.schemes.filter((s) => s.category === category && (!s.archived || s.id === found.scheme.id)).map(option).join('')}</optgroup>`).join('')}</select>
+        <select id="edit-scheme" ${found.locked ? 'disabled' : ''}>${schemeOptions(workouts, found.resolved, schemes, found.scheme.id)}</select>
         ${found.locked ? '<p class="note">To follow another progression, connect the exercise on the board.</p>' : ''}
       </div>
       ${IS_NATIVE ? '' : '<button class="btn btn-secondary btn-block board-entry" onclick="openOnBoard()">Open on the board</button>'}`;
@@ -4412,6 +4416,54 @@ function openAddModal(week, dayIdx) {
   wireExerciseFormFieldListeners();
 
   openModalOverlay();
+  showProgressionsToAdd(state.editing);
+}
+
+// Without one the exercise is added to this day only, as it's filled in. With one the progression says what its sets are.
+async function showProgressionsToAdd(editing) {
+  try {
+    const schemes = await window.Firebase.listSchemes(state.user.uid);
+    const workouts = await import('./workouts.js');
+    if (state.editing !== editing) return;
+    const resolved = workouts.resolveProfile(state, PROGRAM, schemes);
+    Object.assign(editing, { workouts, schemes, resolved });
+    const { week } = editing;
+    document.getElementById('add-progression').innerHTML = `
+      <div class="form-group">
+        <label for="add-scheme">Progression</label>
+        <select id="add-scheme"><option value="">None, only this day</option>${schemeOptions(workouts, resolved, schemes)}</select>
+        <p class="note hidden" id="add-scheme-note">It decides the sets, reps and RPE, ${week > 1 ? `from week ${week} on` : 'in every week it has'}. You see them before anything is added.</p>
+      </div>`;
+    document.getElementById('add-scheme').addEventListener('change', (e) => {
+      const picked = !!e.target.value;
+      for (const id of ['edit-sets-group', 'edit-intensity-group', 'edit-target-group', 'edit-type-group']) document.getElementById(id).classList.toggle('hidden', picked);
+      document.getElementById('edit-lift-group').classList.toggle('hidden', picked || state.trackSbd === false);
+      document.getElementById('add-scheme-note').classList.toggle('hidden', !picked);
+    });
+  } catch (e) {
+    console.warn('Could not load the progressions', e);
+  }
+}
+
+// line: what was filled in. saveRest: saves the fields that count for the exercise as a whole.
+function reviewAdding(line, saveRest) {
+  const { workouts, schemes, resolved, week, dayIdx } = state.editing;
+  const plan = workouts.addWithProgression(state, PROGRAM, schemes, { week, dayIdx, line, schemeId: document.getElementById('add-scheme').value });
+  if (plan.error) { showToast(plan.error, 5000); return; }
+  if (!plan.changes.length) { showToast(`That progression has nothing from week ${week} on`, 4000); return; }
+  askInModal(`Add ${plan.exercise}?`, `${workouts.addHtml(plan, resolved.exercises)}
+    <button id="confirm-add" class="btn btn-primary btn-block mt-4">Add exercise</button>`);
+  document.getElementById('confirm-add').onclick = () => {
+    const { profileId } = state;
+    saveRest();
+    finishProgression({ links: plan.data.links, schemes: plan.schemes }, plan.data.customExercises, '');
+    showToast('Exercise added', 6000, { label: 'Undo', run: () => {
+      if (state.profileId !== profileId) return;
+      const data = workouts.undoAdd(state, plan.undo);
+      if (data) saveMoved(data);
+      showToast(data ? `${plan.exercise} is taken out again` : 'Those days have changed since, so nothing was undone', 4000);
+    } });
+  };
 }
 
 function openModalOverlay() {
@@ -4551,6 +4603,20 @@ function saveModalExercise() {
   const old = mode === 'edit' ? exercises[exIdx] : {};
   if (target > 0 || old.targetKg != null) newEx.targetKg = target > 0 ? target : null;
   if (topPart > 0 || percentOfTop(old) != null) newEx.percentOfTop = topPart > 0 ? topPart / 100 : null;
+
+  if (mode === 'add' && document.getElementById('add-scheme')?.value) {
+    const { machinePicked, machineId } = state.editing;
+    const e1rm = decimal('edit-e1rm');
+    const { checked, defaultChecked } = document.getElementById('edit-sides');
+    const exercise = exerciseName(name);
+    reviewAdding({ name, note, trackedId }, () => {
+      if (trackedSel === '__new__') saveState();
+      saveE1rm(exercise, e1rm, mode);
+      if (machinePicked) chooseMachine(exercise, machineId);
+      if (checked !== defaultChecked) saveEachSide(exercise, checked);
+    });
+    return;
+  }
 
   if (mode === 'edit' && ['sets', 'reps'].some((f) => String(newEx[f] ?? '') !== String(old[f] ?? ''))) writeOutSets(getLogKey(week, dayIdx, exIdx));
   if (!lift) saveE1rm(name, decimal('edit-e1rm'), mode);
