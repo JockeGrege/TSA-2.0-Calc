@@ -58,8 +58,13 @@ export function lightWeeks(weeks) {
   return light;
 }
 
-// For an exercise whose progression has no rules of its own.
-const MAX_RPE = 8.5;
+// The highest RPE a line's sets may have. Without rules of its own it's the planned one; "RPE 8+" has no limit.
+const MAX_RPE = 8.5; // if none is planned
+function maxRpeOf(line, rules) {
+  if (rules) return rules.maxRpe;
+  const { rpe, rpeOpen } = parseGroup(line);
+  return rpeOpen ? null : rpe ?? MAX_RPE;
+}
 
 // What a line of a workout has earned, or null if there's nothing to say. For exercises the person turned this on for, and only for
 // the last time one was logged. With back-offs it's the top set's line that earns it.
@@ -90,11 +95,10 @@ export function earnedWeight({ profile, program, schemes, at: [week, dayIdx, exI
     const [w, d, i] = at.split('-').map(Number);
     return { at: [w, d, i], week: w, key: p.key, line: dayLines(w, d)[i] };
   });
-  const maxRpe = rules ? rules.maxRpe : Math.max(MAX_RPE, line.rpe ?? 0);
-  const judged = [judge(line, sets([week, dayIdx, exIdx]), real, maxRpe)];
+  const judged = [judge(line, sets([week, dayIdx, exIdx]), real, maxRpeOf(line, rules))];
   if (kind === 'top' && rules?.earnedBy !== 'topSet') {
     mine.filter((m) => m.week === week && m.key.startsWith(`${week}-${session}-`) && m.key !== place.key)
-      .forEach((m) => judged.push(judge(m.line, sets(m.at), real, maxRpe)));
+      .forEach((m) => judged.push(judge(m.line, sets(m.at), real, maxRpeOf(m.line, rules))));
   }
   const isTop = (m) => /\s-\s+top set$/i.test(m.line.name);
   const series = mine.filter((m) => m.key === `${m.week}-${session}-${group}` && m.week < TEST_WEEK && isTop(m) === isTop({ line }))

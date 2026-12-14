@@ -165,12 +165,20 @@ test('a top set decides for its back-offs, which follow it', async () => {
 });
 
 test('an accessory on an RPE progression can have it too; squat, bench and deadlift cannot', async () => {
-  const { app, train, targets } = await start({ customExercises: block(() => line('10-12', null, { name: 'Face Pulls' })), earning: { 'Face Pulls': { on: true } } });
-  train(1, 12, [{ weightUsed: '50', rpe: '9' }, { weightUsed: '50' }, { weightUsed: '50' }]);
-  assert.equal(app.earnedHtml(1, 0, 0), ''); // above RPE 8.5
-  app.saveLog(1, 0, 0, 'rpe', '8', 0);
+  // The owner's Leg Press: the planned RPE is the limit.
+  const press = (more) => ({ customExercises: block((i) => line(i < 4 ? '8-10' : '6-8', null, { name: 'Leg Press', intensity: 'RPE 7.5', rpe: 7.5, ...more })), earning: { 'Leg Press': { on: true } } });
+  const { app, train, targets } = await start(press());
+  train(1, 10, [{ weightUsed: '50', rpe: '8' }, { weightUsed: '50' }, { weightUsed: '50' }]);
+  assert.equal(app.earnedHtml(1, 0, 0), ''); // above RPE 7.5
+  app.saveLog(1, 0, 0, 'rpe', '7.5', 0);
   app.useEarned(1, 0, 0);
   same(targets(), [null, ...Array(7).fill(51)]);
+  // Nothing planned: 8.5. "RPE 8+": no limit.
+  for (const [more, rpe, earns] of [[{ intensity: '', type: 'other', rpe: null }, '8.5', true], [{ intensity: '', type: 'other', rpe: null }, '9', false], [{ intensity: 'RPE 8+', rpe: 8 }, '9.5', true]]) {
+    const other = await start(press(more));
+    other.train(1, 10, [{ weightUsed: '50', rpe }, { weightUsed: '50' }, { weightUsed: '50' }]);
+    assert.equal(other.app.earnedHtml(1, 0, 0) !== '', earns, `${more.intensity} ${rpe}`);
+  }
   const squat = await start({ customExercises: block(() => line('5', 100, { name: 'Squat', lift: 'squat' })), earning: { Squat: { on: true } } });
   squat.train(1, 5);
   assert.equal(squat.app.earnedHtml(1, 0, 0), '');
