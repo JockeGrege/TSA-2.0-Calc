@@ -6,8 +6,8 @@
 
 const SET_SUMMARY = ['weightUsed', 'repsDone', 'rpe', 'machine', 'realKg', 'plates'];
 
-// Logs also come from shared profiles and imported files, so anything else than a list of sets is left out.
-const setsOf = (log) => (Array.isArray(log?.sets) ? log.sets.map((s) => (s && typeof s === 'object' ? s : {})) : []);
+// Logs also come from shared profiles and imported files, so anything else than a list of sets is left out, and a huge list is cut.
+const setsOf = (log) => (Array.isArray(log?.sets) ? log.sets.slice(0, 50).map((s) => (s && typeof s === 'object' ? s : {})) : []);
 
 // Logged before there were sets: one line for the whole exercise.
 const isOneLine = (log) => !setsOf(log).length && ['weightUsed', 'repsDone', 'rpe'].some((f) => log?.[f]);
@@ -16,8 +16,30 @@ const isOneLine = (log) => !setsOf(log).length && ['weightUsed', 'repsDone', 'rp
 function plannedSets(ex) {
   const reps = String(ex.reps ?? '').match(/^\s*(\d+)/);
   const hold = String(ex.reps ?? '').match(/\+\s*(\d+)\s*s hold/i);
-  const sets = parseInt(ex.sets, 10) || null;
+  const number = parseInt(ex.sets, 10);
+  const sets = number > 0 ? Math.min(number, 30) : null; // a shared or imported program can say anything
   return { sets, reps: sets && reps ? reps[1] : '', total: !sets && reps ? Number(reps[1]) : null, hold: hold ? hold[1] : '' };
+}
+
+// The sets of a log, where one from before there were sets counts as every planned set done the same.
+// Towards a total its reps are the whole day's, so they're one set. The log itself isn't changed.
+function setsFrom(log, plan, eachSide, strength) {
+  const line = Object.fromEntries(SET_SUMMARY.filter((f) => log?.[f]).map((f) => [f, log[f]]));
+  const sets = isOneLine(log)
+    ? Array.from({ length: plan.total ? 1 : plan.sets ?? 1 }, () => ({ ...line, ...(line.repsDone ? { done: true } : {}) }))
+    : withOlderEdit(setsOf(log), line, strength);
+  // Done before each arm was logged on its own: both did the same.
+  return eachSide ? sets.map((s) => (s.done && s.repsDone && !s.right ? { ...s, right: s.repsDone } : s)) : sets;
+}
+
+// An app from before there were sets only changes the fields beside them. When they match no set that's done, it did:
+// what it wrote belongs to the best set.
+function withOlderEdit(sets, line, strength) {
+  const same = (s) => s.done && SET_SUMMARY.every((f) => String((f === 'repsDone' ? setReps(s) : s[f]) ?? '') === String(line[f] ?? ''));
+  if (!Object.keys(line).length || !sets.length || sets.some(same)) return sets;
+  const best = Math.max(0, sets.indexOf(bestSet(sets, strength)));
+  const { hold, right } = sets[best];
+  return sets.with(best, { ...line, ...(hold ? { hold } : {}), ...(line.repsDone ? { done: true, ...(right ? { right: line.repsDone } : {}) } : {}) });
 }
 
 // With two arms, the weaker one decides what the set was worth.
@@ -25,11 +47,11 @@ const setReps = (set) => (set.right && set.repsDone ? String(Math.min(Number(set
 
 const repsSoFar = (sets) => sets.filter((s) => s.done).reduce((sum, s) => sum + (Number(setReps(s)) || 0), 0);
 
-// How many rows there are to fill in. usual: how many to start with towards a total; one more comes when they're done and it isn't reached.
-function rowsFor(plan, sets, usual) {
-  if (!plan.total) return Math.max(plan.sets ?? 1, sets.length);
-  const short = sets.length >= usual && sets.every((s) => s.done) && repsSoFar(sets) < plan.total;
-  return Math.max(usual, sets.length) + (short ? 1 : 0);
+// The set that was worth most. strength(set): a number, or null when it can't be told; then the weight decides, then the reps.
+function bestSet(sets, strength) {
+  const worth = (s) => [strength(s), (Number(s.weightUsed) || 0) + (Array.isArray(s.plates) ? s.plates : []).reduce((sum, kg) => sum + Number(kg), 0), setReps(s)].map((n) => Number(n) || 0);
+  const beats = (a, b) => { const i = a.findIndex((n, at) => n !== b[at]); return i >= 0 && a[i] > b[i]; };
+  return sets.filter((s) => s.done).reduce((top, s) => (!top || beats(worth(s), worth(top)) ? s : top), null);
 }
 
 // Reps for set i towards a total: what's left, spread over the rows that aren't done. 20 over 4 rows: 5 each.
@@ -63,7 +85,7 @@ function withSet(log, i, set, strength) {
   sets[i] = Object.fromEntries(Object.entries(set).filter(([, v]) => v !== '' && v != null && v !== false && !(Array.isArray(v) && !v.length)));
   while (sets.length && !Object.keys(sets.at(-1)).length) sets.pop();
   if (!sets.length) return null;
-  const best = sets.filter((s) => s.done).reduce((top, s) => (!top || (strength(s) ?? 0) > (strength(top) ?? 0) ? s : top), null);
+  const best = bestSet(sets, strength);
   // The best set is also kept the way a log was before: for the program table, the charts and apps that aren't updated.
   const summary = best ? { ...best, repsDone: setReps(best) } : {};
   return { ...Object.fromEntries(SET_SUMMARY.filter((f) => summary[f] != null).map((f) => [f, summary[f]])), sets };

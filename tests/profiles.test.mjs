@@ -23,7 +23,7 @@ for (const online of [true, false]) {
 
       app.saveLog(1, 0, 1, 'repsDone', '5');
       await sleep(AFTER_SAVE);
-      assert.equal(stored.a.logs['1-0-0'].weightUsed, '111');
+      assert.equal(stored.a.logs['1-0-0'].sets[0].weightUsed, '111');
       assert.equal(stored.a.logs['1-0-1'], undefined);
       assert.equal(stored.b.logs['1-0-0'].weightUsed, '200');
       assert.equal(stored.b.logs['1-0-1'].repsDone, '5');
@@ -41,7 +41,7 @@ test('an edit made while the next profile is still loading belongs to the old pr
   await switching;
   await sleep(AFTER_SAVE);
   assert.equal(state.logs['1-0-0'].weightUsed, '200');
-  assert.equal(stored.a.logs['1-0-0'].weightUsed, '111');
+  assert.equal(stored.a.logs['1-0-0'].sets[0].weightUsed, '111');
   assert.equal(stored.b.logs['1-0-0'].weightUsed, '200');
 });
 
@@ -86,7 +86,7 @@ test('an edit just before signing out is saved', async () => {
   const { app, stored } = await startApp({ profiles: twoBlocks() });
   app.saveLog(1, 0, 0, 'weightUsed', '111');
   await app.signOutHandler();
-  assert.equal(stored.a.logs['1-0-0'].weightUsed, '111');
+  assert.equal(stored.a.logs['1-0-0'].sets[0].weightUsed, '111');
   await sleep(AFTER_SAVE);
 });
 
@@ -104,7 +104,7 @@ test('a waiting edit is saved at once when the app goes to the background', asyn
   app.saveLog(1, 0, 0, 'weightUsed', '111');
   app.document.visibilityState = 'hidden';
   fire('visibilitychange');
-  assert.equal(stored.a.logs['1-0-0'].weightUsed, '111');
+  assert.equal(stored.a.logs['1-0-0'].sets[0].weightUsed, '111');
 });
 
 test('changes from another device still arrive after an offline edit', async () => {

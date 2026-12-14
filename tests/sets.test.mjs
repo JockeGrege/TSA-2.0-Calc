@@ -50,18 +50,27 @@ test('emptying every set leaves no log', async () => {
   assert.equal(state.logs['1-0-0'], undefined);
 });
 
-test('an older log stays one line until the person splits it', async () => {
-  const old = { weightUsed: '40', repsDone: '8', rpe: '7' };
+test('an older log, also an imported one, shows every planned set filled in, and is only changed by the person', async () => {
+  const old = { weightUsed: '120', repsDone: '8', rpe: '6' };
   const { app, state } = await start({ logs: { '1-0-0': old } });
   const html = app.setsHtml(1, 0, 0, app.getExercises(1, 0));
-  assert.equal(html.match(/data-set=/g).length, 1);
-  assert.match(html, />All</);
+  assert.equal(html.match(/data-set=/g).length, 3);
+  assert.equal(html.match(/value="120"/g).length, 3);
+  assert.equal(html.match(/aria-pressed="true"/g).length, 3);
   assert.deepEqual(plain(state.logs['1-0-0']), old);
-  app.saveLog(1, 0, 0, 'rpe', '8');
-  assert.deepEqual(plain(state.logs['1-0-0']), { ...old, rpe: '8' });
-  app.splitIntoSets(1, 0, 0);
-  assert.deepEqual(plain(state.logs['1-0-0']), { weightUsed: '40', repsDone: '8', rpe: '8', sets: [{ weightUsed: '40', repsDone: '8', rpe: '8', done: true }] });
-  assert.equal(app.setsHtml(1, 0, 0, app.getExercises(1, 0)).match(/data-set=/g).length, 3);
+  app.saveLog(1, 0, 0, 'repsDone', '6', 2);
+  assert.deepEqual(plain(state.logs['1-0-0']), { ...old, sets: [{ ...old, done: true }, { ...old, done: true }, { ...old, repsDone: '6', done: true }] });
+});
+
+test('an older log with both arms, with a total, and with only an RPE', async () => {
+  const { app } = await start({
+    lines: [line('AW Rising (left arm first)', { sets: '2' }), line('Pull-ups', { sets: '', reps: '20' }), line('Rows')],
+    logs: { '1-0-0': { weightUsed: '20', repsDone: '8' }, '1-0-1': { weightUsed: '80', repsDone: '20' }, '1-0-2': { rpe: '7' } }
+  });
+  assert.deepEqual(plain(app.loggedSets('1-0-0')), Array(2).fill({ weightUsed: '20', repsDone: '8', right: '8', done: true }));
+  assert.equal(app.totalText(1, 0, 1), '20 of 20 reps');
+  assert.equal(app.setsHtml(1, 0, 1, app.getExercises(1, 0)).match(/data-set=/g).length, 1);
+  assert.ok(app.loggedSets('1-0-2').every((s) => !s.done));
 });
 
 test("a coach's view: every set, no fields, and no code from the copy", async () => {
@@ -98,29 +107,81 @@ test('the choice for an exercise goes before what its name says, and is kept und
   assert.deepEqual([...each()], [false, true, true, false]);
 });
 
-test('a total for the day: all rows from the start, sharing what is left', async () => {
+const rowsOn = (app, ex = 0) => app.setsHtml(1, 0, ex, app.getExercises(1, 0)).match(/data-set=/g).length;
+
+test('a total for the day: one row, the person adds and removes the rest, down to one', async () => {
   const { app, state } = await start({ lines: [line('Pull-ups', { sets: '', reps: '20', targetKg: null })] });
-  const rows = (week = 1) => app.setsHtml(week, 0, 0, app.getExercises(week, 0)).match(/data-set=/g).length;
-  const grey = () => [0, 1, 2, 3].map((i) => app.greyFor(1, 0, 0, i).repsDone);
-  assert.equal(rows(), 4);
-  assert.deepEqual(grey(), ['5', '5', '5', '5']);
-  app.saveLog(1, 0, 0, 'repsDone', '12', 0);
-  assert.equal(rows(), 4);
-  assert.deepEqual(grey().slice(1), ['3', '3', '2']);
-  assert.equal(app.totalText(1, 0, 0), '12 of 20 reps');
-  for (const i of [1, 2, 3]) app.saveLog(1, 0, 0, 'repsDone', '2', i);
-  assert.equal(rows(), 5); // 18: not there yet
-  app.saveLog(1, 0, 0, 'repsDone', '2', 4);
-  assert.equal(rows(), 5);
+  app.goToWeekDay(1, 0);
+  const grey = (set) => app.greyFor(1, 0, 0, set).repsDone;
+  assert.equal(rowsOn(app), 1);
+  assert.equal(grey(0), '20');
+  app.saveLog(1, 0, 0, 'repsDone', '11', 0);
+  assert.equal(rowsOn(app), 1);
+  app.addSet(1, 0, 0);
+  assert.equal(grey(1), '9');
+  app.addSet(1, 0, 0);
+  assert.deepEqual([grey(1), grey(2)], ['5', '4']);
+  app.saveLog(1, 0, 0, 'repsDone', '9', 1);
   assert.equal(app.totalText(1, 0, 0), '20 of 20 reps');
-  assert.equal(state.logs['1-0-0'].sets.length, 5);
+  assert.equal(grey(2), ''); // reached: nothing more to suggest
+  app.removeSet(1, 0, 0);
+  app.removeSet(1, 0, 0);
+  assert.equal(rowsOn(app), 1);
+  assert.equal(state.logs['1-0-0'].sets.length, 1);
+  assert.doesNotMatch(app.setButtonsHtml(1, 0, 0, app.getExercises(1, 0)[0]), /Remove/);
 });
 
-test('a total for the day: as many rows as last time', async () => {
-  const { app, state } = await start({ lines: [line('Pull-ups', { sets: '', reps: '20', targetKg: null })] });
-  app.setExercises(2, 0, app.getExercises(1, 0));
-  state.logs['1-0-0'] = { sets: [{ repsDone: '10', done: true }, { repsDone: '10', done: true }] };
-  assert.equal(app.usualSets(2, 0, 0), 2);
+test('an added row counts once when it is filled in, and is removed before any planned one', async () => {
+  const { app, state } = await start();
+  app.goToWeekDay(1, 0);
+  for (const i of [0, 1, 2]) app.saveLog(1, 0, 0, 'repsDone', '8', i);
+  app.addSet(1, 0, 0);
+  app.saveLog(1, 0, 0, 'repsDone', '7', 3);
+  assert.equal(rowsOn(app), 4);
+  app.saveLog(1, 0, 0, 'repsDone', '', 3);
+  app.saveLog(1, 0, 0, 'weightUsed', '', 3);
+  app.removeSet(1, 0, 0);
+  assert.equal(rowsOn(app), 3);
+  assert.equal(state.logs['1-0-0'].sets.length, 3);
+});
+
+test('a change made by an app from before there were sets goes to the best set', async () => {
+  const sets = [{ weightUsed: '40', repsDone: '8', done: true }, { weightUsed: '35', repsDone: '8', done: true }];
+  const { app, state } = await start({ logs: { '1-0-0': { weightUsed: '50', repsDone: '6', sets } } });
+  assert.deepEqual(plain(app.loggedSets('1-0-0')).map((s) => `${s.weightUsed}x${s.repsDone}`), ['50x6', '35x8']);
+  app.saveLog(1, 0, 0, 'rpe', '8', 1);
+  assert.equal(state.logs['1-0-0'].weightUsed, '50');
+  state.logs['1-0-0'] = { weightUsed: '35', repsDone: '8', sets }; // any set that's done: not a change
+  assert.deepEqual(plain(app.loggedSets('1-0-0')), sets);
+});
+
+test('an older log is written out before the plan changes', async () => {
+  const { app, state } = await start({ lines: [line('Pull-ups', { sets: '', reps: '20' })], logs: { '1-0-0': { repsDone: '20' } } });
+  app.writeOutSets('1-0-0');
+  app.setExercises(1, 0, [line('Pull-ups', { sets: '4', reps: '5' })]);
+  assert.deepEqual(plain(app.loggedSets('1-0-0')), [{ repsDone: '20', done: true }]);
+  assert.equal(state.logs['1-0-0'].repsDone, '20');
+});
+
+test('the best set without a weight or a measured machine: the heaviest, then the most reps', async () => {
+  const { app, state } = await start({ lines: [line('Dips', { targetKg: null })] });
+  app.saveLog(1, 0, 0, 'repsDone', '5', 0);
+  app.saveLog(1, 0, 0, 'repsDone', '12', 1);
+  assert.equal(state.logs['1-0-0'].repsDone, '12');
+});
+
+test('both arms turned on later: a set that was done stays done', async () => {
+  const { app, state } = await start({ lines: [line('Rise (left arm first)')], logs: { '1-0-0': { weightUsed: '20', repsDone: '8', sets: [{ weightUsed: '20', repsDone: '8', done: true }] } } });
+  app.saveLog(1, 0, 0, 'repsDone', '9', 0);
+  assert.deepEqual(plain(state.logs['1-0-0'].sets), [{ weightUsed: '20', repsDone: '9', right: '8', done: true }]);
+});
+
+test('odd numbers of sets from a file do not freeze or hide anything', async () => {
+  const { app } = await start({ lines: [line('A', { sets: '-2' }), line('B', { sets: '1e9999' }), line('C', { sets: '99999999' })], logs: { '1-0-0': { weightUsed: '100', repsDone: '5' }, '1-0-1': { sets: Array(30000).fill({}) } } });
+  assert.equal(rowsOn(app, 0), 1);
+  assert.equal(app.loggedSets('1-0-0')[0].weightUsed, '100');
+  assert.equal(rowsOn(app, 1), 50);
+  assert.equal(rowsOn(app, 2), 30);
 });
 
 test('only the right arm filled in: kept, and no number made up for the left', async () => {

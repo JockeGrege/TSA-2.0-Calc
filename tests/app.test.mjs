@@ -12,5 +12,5 @@ test('a logged set is saved to the active profile', async () => {
   const { app, stored } = await startApp({ profiles: { a: profile() } });
   app.saveLog(1, 0, 0, 'weightUsed', '100');
   await sleep(700);
-  assert.equal(stored.a.logs['1-0-0'].weightUsed, '100');
+  assert.equal(stored.a.logs['1-0-0'].sets[0].weightUsed, '100');
 });

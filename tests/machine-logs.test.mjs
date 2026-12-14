@@ -14,17 +14,18 @@ const start = async ({ lines = [line('Curl')], machines = [STC, TABLE], chosen =
   return started;
 };
 const plain = (value) => JSON.parse(JSON.stringify(value));
+const first = (state, ex = 0) => plain(state.logs[`1-0-${ex}`].sets[0]);
 const text = (app, log) => app.loggedMachineHtml(1, 0, 0, log).replace(/<[^>]+>/g, '');
 
 test('a log keeps the number on the machine, its real weight and the machine', async () => {
   const { app, state } = await start();
   assert.equal(app.saveLog(1, 0, 0, 'weightUsed', '40'), '40');
   app.saveLog(1, 0, 0, 'repsDone', '8');
-  assert.deepEqual(plain(state.logs['1-0-0']), { weightUsed: '40', machine: 'stc', realKg: 28.6, repsDone: '8' });
+  assert.deepEqual(first(state), { weightUsed: '40', machine: 'stc', realKg: 28.6, repsDone: '8', done: true });
   assert.equal(text(app, state.logs['1-0-0']), '40 kg on STC &lt;b&gt; = 28.6 kg real');
   assert.equal(app.loggedWeightHtml(state.logs['1-0-0']), '40 (28.6 real)');
   app.saveLog(1, 0, 0, 'weightUsed', '');
-  assert.deepEqual(plain(state.logs['1-0-0']), { weightUsed: '', repsDone: '8' });
+  assert.deepEqual(first(state), { repsDone: '8', done: true });
 });
 
 test('the progress chart uses the real weight', async () => {
@@ -40,6 +41,7 @@ test('a log from before stays as it was, until the person says it was on the mac
   assert.equal(state.logs['1-0-0'].machine, undefined);
   app.loggedOnMachine(1, 0, 0);
   assert.equal(state.logs['1-0-0'].realKg, 28.6);
+  assert.ok(state.logs['1-0-0'].sets.every((s) => s.realKg === 28.6));
 });
 
 test('a later change to the readings or the machine leaves what was logged', async () => {
@@ -47,9 +49,9 @@ test('a later change to the readings or the machine leaves what was logged', asy
   app.saveLog(1, 0, 0, 'weightUsed', '40');
   state.machineList = [{ ...STC, fixed: [{ setting: 40, real: 30 }], readings: STC.readings }, TABLE];
   state.machines = { Curl: 'table' };
-  assert.equal(app.loggedRealKg(state.logs['1-0-0']), 28.6);
+  assert.equal(app.loggedRealKg(first(state)), 28.6);
   state.machineList = []; // deleted, or a coach's view
-  assert.equal(text(app, state.logs['1-0-0']), '40 kg on the machine = 28.6 kg real');
+  assert.equal(text(app, first(state)), '40 kg on the machine = 28.6 kg real');
 });
 
 test('a machine that is not measured has no real weight until it is', async () => {
@@ -65,14 +67,14 @@ test('a machine that is not measured has no real weight until it is', async () =
 test('a number the machine does not have, an estimate, 1:1 and no machine', async () => {
   const { app, state } = await start({ lines: [line('Curl'), line('Table'), line('Rows'), line('Bench', { lift: 'bench' })], chosen: { Curl: 'stc', Table: 'table', Bench: 'stc', Rows: 'gone' } });
   app.saveLog(1, 0, 0, 'weightUsed', '50');
-  assert.match(text(app, state.logs['1-0-0']), /^50 kg on STC &lt;b&gt; = about [\d.]+ kg real. 50 isn't one of its weights. Did you mean:47.5 kg \(35 real\)$/);
+  assert.match(text(app, first(state)), /^50 kg on STC &lt;b&gt; = about [\d.]+ kg real. 50 isn't one of its weights. Did you mean:47.5 kg \(35 real\)$/);
   assert.match(text(app, { weightUsed: '41', machine: 'stc', realKg: 29.3 }), /Did you mean:40 kg \(28.6 real\)47.5 kg \(35 real\)$/);
   app.saveLog(1, 0, 1, 'weightUsed', '22.5');
-  assert.deepEqual(plain(state.logs['1-0-1']), { weightUsed: '22.5', machine: 'table', realKg: 22.5 });
-  assert.equal(app.loggedMachineHtml(1, 0, 1, state.logs['1-0-1']), '');
+  assert.deepEqual(first(state, 1), { weightUsed: '22.5', machine: 'table', realKg: 22.5 });
+  assert.equal(app.loggedMachineHtml(1, 0, 1, first(state, 1)), '');
   for (const i of [2, 3]) {
     app.saveLog(1, 0, i, 'weightUsed', '60');
-    assert.deepEqual(plain(state.logs[`1-0-${i}`]), { weightUsed: '60' });
+    assert.deepEqual(first(state, i), { weightUsed: '60' });
   }
 });
 
@@ -85,14 +87,14 @@ test('a decimal comma', async () => {
 test('plates on top: logged apart, counted in the real weight', async () => {
   const { app, state } = await start({ machines: [{ ...STC, plates: [1.25, 2.5] }, TABLE] });
   app.saveLog(1, 0, 0, 'weightUsed', '40');
-  state.logs['1-0-0'].plates = [1.25];
+  state.logs['1-0-0'].sets[0].plates = [1.25];
   app.saveLog(1, 0, 0, 'weightUsed', '40');
-  assert.deepEqual(plain(state.logs['1-0-0']), { weightUsed: '40', machine: 'stc', plates: [1.25], realKg: 29.4 });
-  assert.equal(text(app, state.logs['1-0-0']), '40 + 1.25 kg on STC &lt;b&gt; = 29.4 kg realChange extra plates');
-  assert.equal(app.loggedWeightHtml(state.logs['1-0-0']), '40 + 1.25 (29.4 real)');
+  assert.deepEqual(first(state), { weightUsed: '40', machine: 'stc', plates: [1.25], realKg: 29.4 });
+  assert.equal(text(app, first(state)), '40 + 1.25 kg on STC &lt;b&gt; = 29.4 kg realChange extra plates');
+  assert.equal(app.loggedWeightHtml(first(state)), '40 + 1.25 (29.4 real)');
   assert.match(text(app, { weightUsed: '41.25', machine: 'stc', realKg: 29.4 }), /Did you mean:40 \+ 1.25 kg \(29.4 real\)40 kg \(28.6 real\)47.5 kg/);
   app.saveLog(1, 0, 0, 'weightUsed', '');
-  assert.equal(state.logs['1-0-0'].plates, undefined);
+  assert.equal(state.logs['1-0-0'], undefined);
 });
 
 test("a coach's view: the same weights, nothing to press, and no code from the copy", async () => {
