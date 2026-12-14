@@ -4,11 +4,11 @@
 // so the log keeps saying what it was an answer to.
 // From a workout: progressionOf(), then keepOwn() or changeProgression(). connectExercises() is for either side.
 import {
-  blockWeeks, choiceFor, collectExercises, copyScheme, escapeHtml, originalLibrary, ownValues, parseGroup, nameInList, resolveProfile, splitName, stable
+  BLOCK_WEEKS, blockWeeks, choiceFor, collectExercises, copyScheme, escapeHtml, originalLibrary, ownValues, parseGroup, parseNote, nameInList, repeatedWeeks, resolveProfile, splitName, stable
 } from './library.js';
 
 const LINE_KINDS = { top: ' - top set', backoff: ' - back-off' };
-const hasLog = (log) => !!log && Object.values(log).some((v) => v !== '' && v != null);
+export const hasLog = (log) => !!log && Object.values(log).some((v) => v !== '' && v != null);
 const dayKey = (week, dayIdx) => `${week}-${dayIdx}`;
 
 // The fields of a workout line that a group of sets decides. A line can't hold both a percentage and an RPE, so then the
@@ -74,14 +74,14 @@ export function planWorkouts(profile, program, graph, { only = null, sets = null
   const places = {};
 
   for (const link of graph.links) {
-    const live = link.chosen && (!only || only.includes(link.exerciseId));
+    const chosen = link.chosen && (!only || only.includes(link.exerciseId));
     const exercise = graph.exercises.find((e) => e.id === link.exerciseId);
     const scheme = graph.schemes.find((s) => s.id === link.schemeId);
     const { name, entries } = collected.get(exercise.name);
     const isOriginal = originals.some((e) => e.name === name);
     const slots = entries.map((e) => ({ ...e, slot: dayOf(e.week, e.dayIdx).find((x) => x.was === e.exIdx) })); // another exercise may have moved it
     const daysIn = (week) => [...new Set(slots.filter((s) => s.week === week).map((s) => s.dayIdx))];
-    const planned = new Map(blockWeeks(scheme).map((w) => [w.week, w]));
+    const planned = new Map(blockWeeks(scheme, link.repeated).map((w) => [w.week, w]));
     const note = (list, slot, week, dayIdx, after) => list.push({
       exerciseId: exercise.id, name: (after || slot.line).name, week, day: dayIdx + 1, before: slot ? slot.line : null, after
     });
@@ -95,6 +95,7 @@ export function planWorkouts(profile, program, graph, { only = null, sets = null
     };
 
     for (const week of weekNumbers) {
+      const live = chosen && week >= (link.from ?? 1); // not in the weeks before the exercise was added
       const sessions = planned.get(week)?.sessions ?? [];
       const { matched, unused } = matchDays(sessions, daysIn(week), () => nearestDays(week, weekNumbers, daysIn), program[week].days.length);
       if (live && !sets) unused.forEach((dayIdx) => slots.filter((s) => s.week === week && s.dayIdx === dayIdx).forEach((s) => remove(week, dayIdx, s.slot)));
@@ -154,6 +155,165 @@ export function planWorkouts(profile, program, graph, { only = null, sets = null
     customExercises[key] = after;
   }
   return { changes, kept, data: { customExercises, logs }, undo, places };
+}
+
+// ========== ADDING AN EXERCISE ==========
+// An exercise that isn't in the profile yet, with a progression: its lines go on the given day, from the given week on. line: what
+// was filled in, { name, note, trackedId }.
+// Returns { error }, or { exercise, changes (as in planWorkouts), kinds: the kinds of sets it has on one day, data, schemes, undo }: what
+// to save, and what to give undoAdd().
+export function addWithProgression(profile, program, ownSchemes, { week, dayIdx, line, schemeId }, newId = uuid) {
+  const { name } = splitName(line.name.trim());
+  const before = resolveProfile(profile, program, ownSchemes);
+  const there = before.found.exercises.find((e) => e.name.toLowerCase() === name.toLowerCase())
+    ?? before.links.map((l) => before.exercises.find((e) => e.id === l.exerciseId)).find((e) => e.name.toLowerCase() === name.toLowerCase());
+  if (there) return { error: `${there.name} is already in this profile. Open it in Edit to choose its progression.` };
+
+  // A line that can't be mistaken for another exercise's sets, which the progression then fills in.
+  const key = dayKey(week, dayIdx);
+  const day = profile.customExercises?.[key] || program[week].days[dayIdx].exercises;
+  const blank = { name, sets: '', reps: 'new', intensity: '', type: 'other', percent: null, rpe: null, lift: null, note: line.note || '', trackedId: line.trackedId ?? null };
+  const started = { ...profile, customExercises: { ...profile.customExercises, [key]: [...day, blank] } };
+  const { id } = resolveProfile(started, program, ownSchemes).exercises.find((e) => e.name === name);
+  if (before.links.some((l) => l.exerciseId === id)) return { error: `The name ${name} is too much like one that's already in this profile.` };
+  const { links, schemes } = connectExercises(started, program, ownSchemes, [id], schemeId, newId);
+  links[id] = { schemeId, ...links[id], ...(week > 1 ? { from: week } : {}) };
+  const linked = { ...started, links };
+  const plan = planWorkouts(linked, program, resolveProfile(linked, program, [...ownSchemes, ...schemes]), { only: [id] });
+
+  const scheme = [...ownSchemes, ...schemes, ...before.schemes].find((s) => s.id === links[id].schemeId);
+  const days = {};
+  const customExercises = { ...plan.data.customExercises };
+  for (const k of new Set([key, ...Object.keys(plan.undo)])) {
+    const was = profile.customExercises?.[k] ?? null;
+    const [w, d] = k.split('-').map(Number);
+    const count = (was || program[w].days[d].exercises).length;
+    const notes = scheme.weeks.find((x) => x.week === (blockWeeks(scheme).find((b) => b.week === w)?.repeats ?? w))?.sessions ?? [];
+    const note = line.note || (notes.length === 1 ? notes[0].note : notes.find((s) => s.day === d + 1)?.note) || '';
+    customExercises[k] = customExercises[k].map((l, i) => (i < count ? l : { ...l, note: line.note || l.note || note }));
+    days[k] = { before: was, after: customExercises[k], was: customExercises[k].map((_, i) => (i < count ? i : null)) };
+  }
+  return {
+    exercise: name,
+    changes: plan.changes.filter((c) => c.after).map((c) => ({ ...c, before: null })),
+    kinds: scheme.weeks.flatMap((w) => w.sessions).reduce((most, s) => (s.groups.length > most.length ? s.groups : most), []).map((g) => g.kind),
+    data: { customExercises, links }, schemes, undo: { days, id }
+  };
+}
+
+const INPUT_NAMES = { top: 'top set', backoff: 'back-offs', work: 'sets', test: 'max test' };
+const NUMBERS = ['no', 'one', 'two', 'three', 'four', 'five', 'six'];
+// What adding it does, for the person to agree to.
+export function addHtml({ exercise, changes, kinds }, exercises) {
+  const names = kinds.map((k) => INPUT_NAMES[k]);
+  const inputs = names.length > 1 ? `<p>This will create ${NUMBERS[names.length] ?? names.length} inputs on a day: ${names.slice(0, -1).join(', ')} and ${names.at(-1)}.</p>` : '';
+  return `${inputs}<div class="workout-changes">${changesHtml(changes, [...exercises, { id: changes[0]?.exerciseId, name: exercise }])}</div>`;
+}
+
+// Returns what to save, or null if one of those days was changed or logged since: then nothing is taken out.
+export function undoAdd(profile, { days, id }) {
+  const { data, left } = undoWorkouts(profile, days);
+  const { [id]: _, ...links } = profile.links || {};
+  return left ? null : { ...data, links };
+}
+
+// ========== DOING A WEEK AGAIN ==========
+// The week of the line at [week, day, line] comes again a week later for that exercise only, and everything after it comes a week later. What was
+// planned for week 8 drops out, and week 9 stays. Lines move as they are, with their targets and notes.
+// Returns null if the exercise can't: squat, bench, deadlift, what follows an original progression, and from week 8 on.
+// Or { exercise, logged }: the first later week that has something filled in. Or { exercise, changes (as in planWorkouts), gone: [line],
+// data, undo }: what to save in the profile, and what to give undoRepeat(). Without changes the weeks are all the same.
+export function repeatWeek(profile, program, ownSchemes, [week, dayIdx, exIdx]) {
+  const linesAt = (w, d) => profile.customExercises?.[dayKey(w, d)] || program[w].days[d].exercises;
+  if (week >= BLOCK_WEEKS || linesAt(week, dayIdx)[exIdx].lift) return null;
+  const found = progressionOf(profile, program, ownSchemes, week, dayIdx, exIdx);
+  if (!found || found.scheme.category === 'original') return null;
+  const { exercise: { id, name } } = found;
+  const weekNumbers = Object.keys(program).map(Number).sort((a, b) => a - b);
+  const { entries } = collectExercises(weekNumbers, (w) => program[w].days.map((_, d) => linesAt(w, d))).get(name);
+  if (entries.some((e) => e.ex.lift)) return null;
+  const logged = entries.find((e) => e.week > week && e.week <= BLOCK_WEEKS && hasLog(profile.logs?.[`${e.week}-${e.dayIdx}-${e.exIdx}`]));
+  if (logged) return { exercise: name, logged: logged.week };
+
+  const sessionsOf = (w) => [...new Set(entries.filter((e) => e.week === w).map((e) => e.dayIdx))].map((d) => ({ dayIdx: d, lines: entries.filter((e) => e.week === w && e.dayIdx === d).map((e) => e.ex) }));
+  const changes = [];
+  const undo = {};
+  const customExercises = { ...profile.customExercises };
+  const logs = { ...profile.logs };
+  for (let to = week + 1; to <= BLOCK_WEEKS; to++) {
+    const from = sessionsOf(to - 1);
+    const now = sessionsOf(to);
+    const days = new Map();
+    for (let i = 0; i < Math.max(from.length, now.length); i++) {
+      const d = now[i]?.dayIdx ?? from[i].dayIdx;
+      days.set(d, { out: [...(days.get(d)?.out ?? []), ...(now[i]?.lines ?? [])], in: [...(days.get(d)?.in ?? []), ...(from[i]?.lines ?? [])] });
+    }
+    for (const [d, lines] of days) {
+      if (stable(lines.out) === stable(lines.in)) continue;
+      const before = linesAt(to, d);
+      const list = before.map((line, was) => ({ line, was }));
+      const first = list.findIndex((x) => lines.out.includes(x.line));
+      const rest = list.filter((x) => !lines.out.includes(x.line));
+      rest.splice(first < 0 ? rest.length : first, 0, ...lines.in.map((line) => ({ line: structuredClone(line), was: null })));
+      const key = dayKey(to, d);
+      const after = rest.map((x) => x.line);
+      const was = rest.map((x) => x.was);
+      undo[key] = { before: profile.customExercises?.[key] ?? null, after, was };
+      customExercises[key] = after;
+      moveLogs(logs, profile.logs, key, was);
+      for (let i = 0; i < Math.max(lines.out.length, lines.in.length); i++) {
+        const [old, line] = [lines.out[i], lines.in[i]].map((l) => (l ? withNoteTarget(l) : null));
+        if (!old || !line || describeLine(old) !== describeLine(line)) changes.push({ exerciseId: id, name: (line || old).name, week: to, day: d + 1, before: old, after: line });
+      }
+    }
+  }
+  const choice = profile.links?.[id];
+  const earning = profile.earning?.[name];
+  return {
+    exercise: name, changes, gone: changes.length ? sessionsOf(BLOCK_WEEKS).flatMap((s) => s.lines).map(withNoteTarget) : [],
+    data: {
+      customExercises, logs,
+      ...(found.resolved.links.find((l) => l.exerciseId === id).chosen ? { links: { ...profile.links, [id]: { ...choice, own: weekLater(choice.own, week), repeated: [...repeatedWeeks(choice.repeated), week] } } } : {}),
+      ...(earning ? { earning: { ...profile.earning, [name]: { ...earning, raised: weekLater(earning.raised, week) } } } : {})
+    },
+    undo: { days: undo, id, name, choice: choice ?? null, raised: earning?.raised ?? null }
+  };
+}
+
+// What a repeat does, for the person to agree to.
+export function repeatHtml({ exercise, changes, gone }, week, exercises) {
+  if (!changes.length) return `<p>The weeks after week ${week} already ask for the same, so there's nothing to repeat.</p>`;
+  return `<p>Week ${week + 1} becomes the same as week ${week}, and everything after it comes a week later. Only for ${escapeHtml(exercise)}.</p>
+    <div class="workout-changes">${changesHtml(changes, exercises)}</div>
+    ${gone.length ? `<p>Week ${BLOCK_WEEKS}'s plan drops out: ${gone.map((l) => escapeHtml(describeLine(l))).join(', then ')}. Week 9 stays as it is.</p>` : ''}`;
+}
+export const loggedText = ({ exercise, logged }) => `Week ${logged} of ${exercise} already has something filled in. Clear that first, or repeat a later week.`;
+
+// The target that's only in a line's note, to show what moves.
+function withNoteTarget(line) {
+  const { target, real, onStack } = parseNote(line.note);
+  const kg = line.targetKg ?? real ?? (onStack ? null : target);
+  return kg == null ? line : { ...line, targetKg: kg };
+}
+
+// Values kept by "week-session-group", after a week is done again.
+function weekLater(values, again) {
+  const entries = Object.entries(values || {}).map(([key, value]) => [...key.split(/-(.*)/), value]);
+  return Object.fromEntries([
+    ...entries.filter(([w]) => w <= again || w > BLOCK_WEEKS),
+    ...entries.filter(([w]) => w >= again && w < BLOCK_WEEKS).map(([w, rest, _, value]) => [Number(w) + 1, rest, _, value])
+  ].map(([w, rest, _, value]) => [`${w}-${rest}`, value]));
+}
+
+// Returns what to save, or null if one of those days was changed or logged since: then nothing is put back.
+export function undoRepeat(profile, { days, id, name, choice, raised }) {
+  const { data, left } = undoWorkouts(profile, days);
+  if (left) return null;
+  return {
+    ...data,
+    ...(choice ? { links: { ...profile.links, [id]: choice } } : {}),
+    ...(raised && profile.earning?.[name] ? { earning: { ...profile.earning, [name]: { ...profile.earning[name], raised } } } : {})
+  };
 }
 
 // Puts the days of the last update back. A day that was changed since, or with a log in a line the update added, stays.
@@ -223,17 +383,19 @@ function lineValues(line) {
 export { nameInList, resolveProfile };
 export const sameLineSets = (a, b) => stable(lineValues(a)) === stable(lineValues(b));
 
-// The progression behind one workout line: { resolved, exercise, scheme, group, place, users }, or null if it has none.
+// The progression behind one workout line: { resolved, exercise, scheme, group, place, places, users }, or null if it has none.
+// places: of all lines, as from planWorkouts().
 // editable: whether the line's sets can be kept or changed there. Not for an original program's exercise on its own
 // original scheme: that line simply becomes different from the original.
 export function progressionOf(profile, program, ownSchemes, week, dayIdx, exIdx) {
   const resolved = resolveProfile(profile, program, ownSchemes);
-  const place = planWorkouts(profile, program, resolved, { only: [] }).places[`${week}-${dayIdx}-${exIdx}`];
+  const { places } = planWorkouts(profile, program, resolved, { only: [] });
+  const place = places[`${week}-${dayIdx}-${exIdx}`];
   if (!place) return null;
   const link = resolved.links.find((l) => l.exerciseId === place.exerciseId);
   const scheme = resolved.schemes.find((s) => s.id === place.schemeId);
   return {
-    resolved, place, scheme, group: { ...groupAt(scheme, place.source), ...link.overrides[place.key] },
+    resolved, place, places, scheme, group: { ...groupAt(scheme, place.source), ...link.overrides[place.key] },
     exercise: resolved.exercises.find((e) => e.id === place.exerciseId),
     users: resolved.links.filter((l) => l.schemeId === scheme.id).map((l) => l.exerciseId),
     editable: !!link.chosen || scheme.category !== 'original',
@@ -336,7 +498,7 @@ export function connectExercises(profile, program, ownSchemes, exerciseIds, sche
   exerciseIds.forEach((id) => {
     const to = target ?? (links[id]?.schemeId !== startedAs(id)?.id ? startedAs(id)?.id : null);
     if (!to || givenLink(id).schemeId === to) delete links[id];
-    else links[id] = choice(id, to);
+    else links[id] = { ...choice(id, to), ...(links[id]?.from ? { from: links[id].from } : {}) };
   });
   return { links, schemes };
 }
@@ -362,6 +524,7 @@ export function renameExercise(profile, program, ownSchemes, exerciseId, text, n
   const { [exerciseId]: place, ...layout } = profile.boardLayout || {};
   const { [before]: e1rm, ...e1rms } = profile.e1rms || {};
   const { [before]: machine, ...machines } = profile.machines || {};
+  const { [before]: earning, ...earnings } = profile.earning || {};
   return {
     id, schemes,
     data: {
@@ -369,6 +532,7 @@ export function renameExercise(profile, program, ownSchemes, exerciseId, text, n
       links: choice ? { ...others, [id]: choice } : others,
       ...(e1rm ? { e1rms: { ...e1rms, [name]: e1rm } } : {}),
       ...(machine ? { machines: { ...machines, [name]: machine } } : {}),
+      ...(earning ? { earning: { ...earnings, [name]: earning } } : {}),
       ...(profile.boardLayout ? { boardLayout: place ? { ...layout, [id]: place } : layout } : {})
     }
   };

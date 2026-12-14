@@ -256,7 +256,7 @@ function differentReps(base, weeks) {
 }
 
 // ========== A PROFILE'S OWN CHOICES ==========
-// stored: the profile's links field, { exerciseId: { schemeId, own } }, for exercises the person connected to another
+// stored: the profile's links field, { exerciseId: { schemeId, own, repeated, from } }, for exercises the person connected to another
 // scheme than the one their program gives. own: what the exercise does differently, see ownValues(). An own scheme that started
 // as a worked-out one has that one's id in "from".
 // A scheme that no longer exists is ignored, which takes the exercise back to what its program gives.
@@ -266,14 +266,15 @@ export function applyChoices(found, stored, available) {
     const scheme = choice && available.find((s) => s.id === choice.schemeId);
     if (!scheme) return link;
     const overrides = {};
-    const weeks = blockWeeks(scheme);
+    const repeated = repeatedWeeks(choice.repeated);
+    const weeks = blockWeeks(scheme, repeated);
     for (const [key, fields] of Object.entries(choice.own || {})) {
       const [week, session, group] = key.split('-').map(Number);
       const current = weeks.find((w) => w.week === week)?.sessions[session]?.groups[group];
       const valid = Object.entries(fields).filter(([name, { base }]) => current && stable(current[name] ?? null) === stable(base));
       if (valid.length) overrides[key] = Object.fromEntries(valid.map(([name, { own }]) => [name, own]));
     }
-    return { exerciseId: link.exerciseId, schemeId: scheme.id, overrides, chosen: true };
+    return { exerciseId: link.exerciseId, schemeId: scheme.id, overrides, chosen: true, ...(repeated.length ? { repeated } : {}), ...(startWeek(choice.from) ? { from: choice.from } : {}) };
   });
   const used = new Set(links.map((l) => l.schemeId));
   return { exercises: found.exercises, schemes: found.schemes.filter((s) => used.has(s.id)), links };
@@ -367,7 +368,9 @@ export const testGroup = (scheme) => scheme.weeks.find((w) => w.week === TEST_WE
 
 // The block as it will be trained: a repeating scheme starts over until week 8. Weeks that are a repeat say which week
 // they come from.
-export function blockWeeks(scheme) {
+// repeated: the weeks an exercise did again, in the order that happened, see repeatWeek() in workouts.js. Everything after such a week
+// is a week later, and what no longer fits before week 9 is gone.
+export function blockWeeks(scheme, repeated = []) {
   const weeks = scheme.weeks.map((w) => ({ ...w, repeats: null }));
   const last = lastBodyWeek(scheme);
   if (scheme.repeat && last > 0) {
@@ -377,8 +380,18 @@ export function blockWeeks(scheme) {
       if (source) weeks.push({ ...source, week, repeats: from });
     }
   }
-  return weeks.sort((a, b) => a.week - b.week);
+  return repeated.reduce((block, again) => block.flatMap((w) => {
+    if (w.week < again || w.week > BLOCK_WEEKS) return [w];
+    const later = w.week < BLOCK_WEEKS ? [{ ...w, week: w.week + 1, repeats: w.repeats ?? w.week }] : [];
+    return w.week === again ? [w, ...later] : later;
+  }), weeks).sort((a, b) => a.week - b.week);
 }
+
+// The week an exercise was added in, from a profile or a file: null if it's there from the start.
+export const startWeek = (week) => (Number.isInteger(week) && week > 1 && week <= TEST_WEEK ? week : null);
+
+// Which weeks were repeated, from a profile or a file.
+export const repeatedWeeks = (list) => (Array.isArray(list) ? list.filter((w) => Number.isInteger(w) && w >= 1 && w < BLOCK_WEEKS).slice(0, 50) : []);
 
 // Turning the test on gives week 9 a training day with one max set, next to anything already planned that week.
 // Turning it off takes out the test and leaves the rest of the week.
@@ -459,10 +472,17 @@ export function parseRange(text) {
   return { min: Math.min(low, high), max: Math.max(low, high) };
 }
 
-export function ruleText({ increment, maxRpe, earnedBy }) {
+export function ruleText({ increment, maxRpe, earnedBy }, method = null) {
   const kg = !increment ? null : increment.min === increment.max ? `${increment.min}` : `${increment.min}–${increment.max}`;
-  const add = kg ? `Add ${kg} kg when ${earnedBy === 'topSet' ? 'the top set reaches' : 'all sets reach'} the top of the rep range.` : '';
+  const add = kg ? `Add ${kg} kg when ${earnedBy === 'topSet' ? 'the top set reaches' : 'all sets reach'} ${method === 'time' ? 'the longest hold' : 'the top of the rep range'}.` : '';
   return `${add}${maxRpe ? ` Stay at or below RPE ${maxRpe}.` : ''}`.trim();
 }
+
+// Progressions of the person's own that are meant to stay at one weight. A worked-out one is only called fixed because its notes say
+// nothing about the RPE, so that doesn't count.
+export const keepsWeight = (scheme) => !!scheme?.schemaVersion && ['fixed', 'maintenance'].includes(scheme.method);
+
+// How much weight to add when it's earned, for an exercise without a step of its own.
+export const defaultStep = (rules) => rules?.increment?.min || rules?.increment?.max || 1;
 
 export const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

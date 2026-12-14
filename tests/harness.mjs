@@ -25,6 +25,7 @@ function fakeElement() {
     querySelectorAll: () => [],
     get parentElement() { return fakeElement(); },
     focus() {},
+    append() {},
     dataset: {},
     style: {},
     innerHTML: '',
@@ -138,6 +139,7 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
   const context = {
     document: {
       getElementById: element,
+      createElement: fakeElement,
       documentElement: fakeElement(),
       addEventListener,
       querySelector: () => null,

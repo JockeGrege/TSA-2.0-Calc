@@ -29,17 +29,28 @@ test('grey: first what is planned, then the same as the set before', async () =>
   assert.deepEqual(plain(app.greyFor(1, 0, 0, 2)), { weightUsed: '47.5', repsDone: '8', right: '8', hold: '10', rpe: '7' });
 });
 
-test('reps make a set done at the grey weight; the best set is kept the old way too', async () => {
+test('reps make a set done with what is in grey; the best set is kept the old way too', async () => {
   const { app, state } = await start({ chosen: { 'Back Pressure': 'stc' } });
   app.saveLog(1, 0, 0, 'repsDone', '8', 0);
-  assert.deepEqual(plain(state.logs['1-0-0']), { weightUsed: '40', repsDone: '8', machine: 'stc', realKg: 28.6, sets: [{ repsDone: '8', done: true, weightUsed: '40', machine: 'stc', realKg: 28.6 }] });
+  assert.deepEqual(plain(state.logs['1-0-0']), { weightUsed: '40', repsDone: '8', rpe: '7', machine: 'stc', realKg: 28.6, sets: [{ repsDone: '8', done: true, weightUsed: '40', machine: 'stc', realKg: 28.6, hold: '10', rpe: '7' }] });
   app.saveLog(1, 0, 0, 'weightUsed', '47.5', 1); // only a weight: not done, so it doesn't count yet
   assert.equal(state.logs['1-0-0'].weightUsed, '40');
   app.saveLog(1, 0, 0, 'repsDone', '6', 1);
   assert.equal(state.logs['1-0-0'].weightUsed, '47.5');
-  assert.equal(app.computeLiftProgress('bp')[1].value, app.estimate1RM(35, 6, null));
+  assert.equal(app.computeLiftProgress('bp')[1].value, app.estimate1RM(35, 6, 7));
   app.saveLog(1, 0, 0, 'repsDone', '', 1);
   assert.equal(state.logs['1-0-0'].weightUsed, '40');
+});
+
+test('what you typed stays, and a field you empty after that stays empty', async () => {
+  const { app, state } = await start();
+  app.saveLog(1, 0, 0, 'rpe', '9', 0);
+  app.saveLog(1, 0, 0, 'repsDone', '8', 0);
+  const set = () => plain(state.logs['1-0-0'].sets[0]);
+  assert.deepEqual([set().rpe, set().hold], ['9', '10']);
+  app.saveLog(1, 0, 0, 'hold', '', 0);
+  app.saveLog(1, 0, 0, 'repsDone', '7', 0);
+  assert.ok(!set().hold);
 });
 
 test('emptying every set leaves no log', async () => {
@@ -90,7 +101,7 @@ test('two arms: done with both, the right follows the left, the weaker one count
   assert.equal(state.logs['1-0-0'].sets[0].done, undefined);
   assert.equal(app.greyFor(1, 0, 0, 0).right, '11');
   app.saveLog(1, 0, 0, 'right', '9', 0);
-  assert.deepEqual(plain(state.logs['1-0-0']), { weightUsed: '20', repsDone: '9', sets: [{ repsDone: '11', right: '9', done: true, weightUsed: '20' }] });
+  assert.deepEqual(plain(state.logs['1-0-0']), { weightUsed: '20', repsDone: '9', rpe: '7', sets: [{ repsDone: '11', right: '9', done: true, weightUsed: '20', rpe: '7' }] });
   assert.equal(app.greyFor(1, 0, 0, 1).right, '9');
 });
 

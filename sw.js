@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'tsa-shell-v59';
+const CACHE_VERSION = 'tsa-shell-v60';
 
 const APP_SHELL = [
   './',
@@ -11,6 +11,7 @@ const APP_SHELL = [
   './scheme-editor.js',
   './library.js',
   './workouts.js',
+  './earned.js',
   './machines.js',
   './transfer.js',
   './machine-editor.js',

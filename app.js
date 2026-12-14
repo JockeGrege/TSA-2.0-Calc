@@ -4,7 +4,7 @@
  */
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
-const APP_VERSION = '1.8.1';
+const APP_VERSION = '1.9.0';
 // True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
 const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const HEADER_BRAND = '<span class="header-brand" role="img" aria-label="Anvil"></span>';
@@ -116,13 +116,17 @@ const state = {
   customExercises: {}, // week -> dayIdx -> array of exercises (full override if present)
   e1rms: {}, // exercise name -> its e1RM in real kg. Not for squat, bench and deadlift: those are in maxes
   machines: {}, // exercise name -> id of the machine it's done on
+  // Exercise name -> { on, step, raised }, for exercises whose card suggests more weight when it's earned. step: how much, in real kg,
+  // or null for what the progression says. raised: the weeks that got more, see useEarned().
+  earning: {},
   machineList: null, // the account's machines (see machines.js), or null until they're loaded
   machinesUnsubscribe: null,
   exerciseDetails: {}, // what the person chose for exercises, in every profile: id -> { name, sides, ... }
   detailsUnsubscribe: null,
   // "week-dayIdx-exIdx" -> { weightUsed, repsDone, rpe }. On a machine also { machine, realKg, plates }: its id, what weightUsed, the
   // machine's number, was in real weight then, and the plates on top of it, such as [1.25]. realKg includes them.
-  // With sets: see sets.js. These fields are then the best set's.
+  // With sets: see sets.js. These fields are then the best set's. keptAt and keptLift: an earned weight the
+  // person said "Not now" to, and a lift they've answered about adjusting the coming weeks to it.
   logs: {},
   editing: null, // { week, dayIdx, exIdx } or 'add'
 
@@ -645,6 +649,7 @@ function goToWeekDay(week, dayIdx) {
   state.currentWeek = week;
   state.currentDayIdx = dayIdx;
   navigateTo('day');
+  loadProgressions();
 }
 
 function showProgressPointDetail(key, week) {
@@ -1205,8 +1210,8 @@ function renderTableViewDayTable(week, dayIdx, day) {
     const logged = loggedLines(loggedSets(getLogKey(week, dayIdx, exIdx)));
     const cell = (part) => logged.map((l) => `<div>${l[part]}</div>`).join('') || '—';
     rows += `
-      <tr class="${isMain ? 'main-lift-row' : ''}">
-        <td class="col-exercise">${escapeHtml(ex.name)}</td>
+      <tr class="${isMain ? 'main-lift-row' : ''}" onclick="openFromTable(${week},${dayIdx},${exIdx})">
+        <td class="col-exercise"><button>${escapeHtml(ex.name)}</button></td>
         <td>${escapeHtml(ex.sets || '—')}</td>
         <td>${escapeHtml(ex.reps || '—')}</td>
         <td>${escapeHtml(ex.intensity || '—')}</td>
@@ -1220,7 +1225,7 @@ function renderTableViewDayTable(week, dayIdx, day) {
 
   return `
     <div class="program-day-block">
-      <div class="program-day-banner">${day.name}</div>
+      <button class="program-day-banner" onclick="openFromTable(${week},${dayIdx})">${day.name} <span aria-hidden="true">›</span></button>
       <div class="program-table-wrap">
         <table class="program-table">
           <thead>
@@ -1300,7 +1305,7 @@ function renderDay() {
     const logKey = getLogKey(week, dayIdx, exIdx);
 
     html += `
-      <div class="exercise ${isMain ? 'main-lift' : 'accessory'}">
+      <div class="exercise ${isMain ? 'main-lift' : 'accessory'}" id="exercise-${exIdx}">
         <div class="exercise-header">
           <div class="exercise-name">${escapeHtml(ex.name)}</div>
           ${state.readOnly ? '' : `
@@ -1314,12 +1319,12 @@ function renderDay() {
           </div>
           `}
         </div>
-        ${ex.note ? `<div class="exercise-note">${escapeHtml(ex.note)}</div>` : ''}
+        ${shownNote(ex) ? `<div class="exercise-note">${escapeHtml(shownNote(ex))}</div>` : ''}
         <div class="exercise-meta">
           <div class="meta-item"><strong>${escapeHtml(ex.sets || '—')}</strong> sets</div>
           <div class="meta-item"><strong>${escapeHtml(ex.reps || '—')}</strong> reps</div>
           ${ex.intensity ? `<div class="meta-item">${escapeHtml(ex.intensity)}</div>` : ''}
-          ${targetHtml(exercises, exIdx)}
+          <span class="target" id="target-${logKey}">${targetHtml(exercises, exIdx, week, dayIdx)}</span>
           ${load != null ? `<div class="load-badge has-plate-toggle" onclick="togglePlateBreakdown('main-${logKey}')">${load}${renderPlateToggleButton(`main-${logKey}`)}</div>` : ''}
           ${ex.type === 'rpe' && ex.rpe ? `<div class="load-badge rpe-badge ${rpeColorClass(ex.rpe)}">@RPE ${escapeHtml(ex.rpe)}</div>` : ''}
         </div>
@@ -1328,6 +1333,7 @@ function renderDay() {
         ${setsHtml(week, dayIdx, exIdx, exercises)}
         <div class="log-machine" id="log-machine-${logKey}">${loggedMachineHtml(week, dayIdx, exIdx, entryAt(logKey, shownSet(logKey)))}</div>
         ${setButtonsHtml(week, dayIdx, exIdx, ex)}
+        <div class="earned" id="earned-${logKey}" aria-live="polite">${earnedHtml(week, dayIdx, exIdx)}</div>
       </div>
     `;
   });
@@ -1897,6 +1903,7 @@ function navigateTo(view) {
 function performGoBack() {
   state.view = state.viewHistory.pop() || 'home';
   render();
+  if (state.view === 'table') document.body.scrollTop = tableScroll;
 }
 
 function goBack() {
@@ -1922,6 +1929,7 @@ function goWeek(week) {
 function goDay(dayIdx) {
   state.currentDayIdx = dayIdx;
   navigateTo('day');
+  loadProgressions(); // they may have changed on the board
 }
 
 function goProfiles() {
@@ -2278,7 +2286,21 @@ function updateBoard() {
   boardOpen = shouldBeOpen;
 }
 
+let tableScroll = 0; // where the program table was when a day was opened from it, for the way back. The body scrolls, not the window
+
+// A day, at one of its exercises if that's given.
+function openFromTable(week, dayIdx, exIdx = null) {
+  tableScroll = document.body.scrollTop;
+  goToWeekDay(week, dayIdx);
+  const card = exIdx === null ? null : document.getElementById(`exercise-${exIdx}`);
+  if (!card) { document.body.scrollTop = 0; return; }
+  const header = document.querySelector('.header').offsetHeight;
+  document.body.scrollTop += card.getBoundingClientRect().top - header - 12;
+  card.classList.add('is-found');
+}
+
 function goTable(week) {
+  tableScroll = 0;
   state.tableViewWeek = week ?? null;
   navigateTo('table');
 }
@@ -2317,6 +2339,7 @@ function defaultProfileData() {
     rounding: 2.5,
     customExercises: {},
     e1rms: {},
+    earning: {},
     logs: {},
     plateSettings: defaultPlateSettings(),
     trackedLifts: {},
@@ -2337,6 +2360,14 @@ function cleanTrackedLifts(trackedLifts) {
     clean[id] = { ...t, label: String(t.label ?? ''), color };
   });
   return clean;
+}
+
+function cleanEarning(earning) {
+  const kg = (value) => (Number(value) > 0 && Number(value) <= 1000 ? Number(value) : null);
+  return Object.fromEntries(Object.entries(earning || {}).filter(([, e]) => e && typeof e === 'object').map(([name, e]) => [name, {
+    on: e.on === true, step: kg(e.step),
+    raised: Object.fromEntries(Object.entries(e.raised || {}).filter(([key, r]) => /^\d-\d{1,2}-\d{1,2}$/.test(key) && kg(r?.kg)).map(([key, r]) => [key, { kg: kg(r.kg), before: kg(r.before) }]))
+  }]));
 }
 
 function cleanPlateSettings(settings) {
@@ -2362,7 +2393,9 @@ function applyProfileData(data) {
   state.rounding = Number(data.rounding) > 0 ? Number(data.rounding) : defaults.rounding;
   state.customExercises = data.customExercises || defaults.customExercises;
   // Also from shared profiles and imported files, so only numbers are let in.
-  state.e1rms = Object.fromEntries(Object.entries(data.e1rms || {}).filter(([, kg]) => Number(kg) > 0).map(([name, kg]) => [name, Number(kg)]));
+  const weights = (byName) => Object.fromEntries(Object.entries(byName || {}).filter(([, kg]) => Number(kg) > 0).map(([name, kg]) => [name, Number(kg)]));
+  state.e1rms = weights(data.e1rms);
+  state.earning = cleanEarning(data.earning);
   state.logs = data.logs || defaults.logs;
   state.plateSettings = cleanPlateSettings(data.plateSettings);
   state.trackedLifts = cleanTrackedLifts(data.trackedLifts);
@@ -2774,7 +2807,7 @@ async function duplicateProfileHandler(name) {
   try {
     // The board's fields are part of the program too. They aren't kept in state.
     const saved = await window.Firebase.loadProfileData(state.user.uid, state.profileId);
-    for (const field of ['links', 'machines', 'boardLayout']) if (saved?.[field]) seed[field] = saved[field];
+    for (const field of ['links', 'machines', 'earning', 'boardLayout']) if (saved?.[field]) seed[field] = saved[field];
     await window.Firebase.createProfile(state.user.uid, name, seed);
     await refreshProfilesAndToast('Profile duplicated');
   } catch (e) {
@@ -2898,6 +2931,7 @@ async function importParsedProfile(parsed) {
     rounding: typeof parsed.rounding === 'number' ? parsed.rounding : defaults.rounding,
     customExercises: parsed.customExercises || {},
     e1rms: parsed.e1rms || {},
+    earning: cleanEarning(parsed.earning),
     logs: parsed.logs || {},
     plateSettings: parsed.plateSettings || defaults.plateSettings,
     trackedLifts: parsed.trackedLifts || {},
@@ -3216,6 +3250,10 @@ function sanitizeRPEValue(value) {
   return String(Math.min(10, Math.max(1, num)));
 }
 
+function fillHoldAndRpe(entry, grey) {
+  for (const field of ['hold', 'rpe']) if (!entry[field] && grey[field]) entry[field] = grey[field];
+}
+
 // set: which one, counted from 0.
 function saveLog(week, dayIdx, exIdx, field, value, set = 0) {
   let sanitized;
@@ -3233,11 +3271,14 @@ function saveLog(week, dayIdx, exIdx, field, value, set = 0) {
   } else {
     entry[field] = sanitized;
   }
-  // The reps say that the set is done, at the weight shown in grey if none was typed.
+  // The reps say that the set is done, and then what's in grey is taken over, as with the tick. Not again after that, so a field
+  // can be emptied.
   if (field === 'repsDone' || field === 'right') {
+    const wasDone = entry.done;
     entry.done = !!entry.repsDone && (!isEachSide(exercises[exIdx]) || !!entry.right);
     const grey = greyFor(week, dayIdx, exIdx, set);
     if (entry.done && !entry.weightUsed && grey.weightUsed) Object.assign(entry, weightOnMachine(exercises[exIdx], grey.weightUsed, grey.plates));
+    if (entry.done && !wasDone) fillHoldAndRpe(entry, grey);
   }
   putEntry(key, set, entry);
   return sanitized;
@@ -3259,9 +3300,19 @@ function writeOutSets(key) {
 
 const entryAt = (key, set) => loggedSets(key)[set] || {};
 
+// What the person already answered, which stays when a set changes.
+const keptOf = ({ keptAt, keptLift } = {}) => ({ ...(keptAt ? { keptAt } : {}), ...(keptLift ? { keptLift } : {}) });
+
+function setKept(key, kept) {
+  if (!state.logs[key]) return;
+  const { keptAt, keptLift, ...log } = state.logs[key];
+  state.logs[key] = { ...log, ...keptOf(kept) };
+  saveState();
+}
+
 function putEntry(key, set, entry) {
   const log = withSet({ sets: loggedSets(key) }, set, entry, setStrength);
-  if (log) state.logs[key] = log;
+  if (log) state.logs[key] = { ...log, ...keptOf(state.logs[key]) };
   else delete state.logs[key];
   saveState();
 }
@@ -3301,14 +3352,15 @@ function greyFor(week, dayIdx, exIdx, set) {
   const ex = exercises[exIdx];
   const plan = plannedSets(ex);
   const load = ex.type === 'percentage' && ex.percent != null && ex.lift ? calcLoad(ex.percent, ex.lift) : null;
-  const real = load ?? ex.targetKg ?? suggestedWeight(exercises, exIdx);
+  const real = load ?? ex.targetKg ?? topLifted(week, dayIdx, exIdx)?.kg ?? suggestedWeight(exercises, exIdx);
+  const last = lastHolds(week, dayIdx, exIdx); // the hold is then a number to beat, not the goal
   const machine = machineOf(ex);
   const found = machine && real != null ? machineMath.settingFor(machine, Number(real)) : null;
   const weight = machine ? found?.setting : real;
   const sets = loggedSets(getLogKey(week, dayIdx, exIdx));
   const grey = greySet(sets, set, {
     weightUsed: weight == null ? '' : String(weight), plates: found?.plate ? [found.plate] : undefined,
-    repsDone: plan.reps, right: plan.reps, hold: plan.hold, rpe: ex.type === 'rpe' && ex.rpe != null ? String(ex.rpe) : ''
+    repsDone: plan.reps, right: plan.reps, hold: last ? last.holds[set] ?? last.holds.at(-1) ?? '' : plan.hold, rpe: ex.type === 'rpe' && ex.rpe != null ? String(ex.rpe) : ''
   });
   if (plan.total) {
     grey.repsDone = grey.right = shareOfTotal(plan.total, sets, rowCount(week, dayIdx, exIdx), set);
@@ -3405,7 +3457,7 @@ function tickSet(button) {
     if (!entry.weightUsed && grey.weightUsed) Object.assign(entry, weightOnMachine(getExercises(week, dayIdx)[exIdx], grey.weightUsed, grey.plates));
     entry.repsDone ||= grey.repsDone;
     if (isEachSide(getExercises(week, dayIdx)[exIdx])) entry.right ||= grey.right || entry.repsDone;
-    for (const field of ['hold', 'rpe']) entry[field] ||= grey[field];
+    fillHoldAndRpe(entry, grey);
   }
   if (entry.done && !entry.repsDone && plannedSets(getExercises(week, dayIdx)[exIdx]).total) { // the total is reached, so there's nothing to suggest
     button.closest('.set-row').querySelector('[data-field="repsDone"]').focus();
@@ -3435,7 +3487,17 @@ function showNextSet(week, dayIdx, exIdx) {
 
 // Puts what's logged on the card without drawing it again, so a field keeps its focus and a tap isn't lost.
 function refreshSets(week, dayIdx, exIdx) {
+  drawSets(week, dayIdx, exIdx);
+  // The back-offs go by what the top set was.
+  const exercises = getExercises(week, dayIdx);
+  exercises.forEach((ex, i) => { if (i > exIdx && percentOfTop(ex) != null && exerciseName(ex.name) === exerciseName(exercises[exIdx].name)) drawSets(week, dayIdx, i); });
+  editedCards.add(raisedKey(getLogKey(week, dayIdx, exIdx)));
+  showEarnedSoon(week, dayIdx);
+}
+
+function drawSets(week, dayIdx, exIdx) {
   const key = getLogKey(week, dayIdx, exIdx);
+  document.getElementById(`target-${key}`).innerHTML = targetHtml(getExercises(week, dayIdx), exIdx, week, dayIdx);
   const list = document.getElementById(`sets-${key}`);
   const rows = list.querySelectorAll('[data-set]').length;
   if (rows > plannedRows(week, dayIdx, exIdx)) shownRows[key] = rows; // a row that's emptied stays until it's removed
@@ -3470,6 +3532,249 @@ function removeSet(week, dayIdx, exIdx) {
   delete activeSets[key];
   shownRows[key] = last;
   render();
+}
+
+// ========== EARNING MORE WEIGHT ==========
+let progressions = null; // { uid, earned, library, schemes }: earned.js, library.js and the person's own progressions, once loaded. Until then the cards suggest nothing
+const lastRaise = {}; // profile and log key -> { weeks, changes: [{ key, kg, from }], raised }, to undo a weight taken over since the app was opened
+
+async function loadProgressions() {
+  const { user } = state;
+  if (!user || state.readOnly) return;
+  try {
+    const [earned, library, schemes] = await Promise.all([import('./earned.js'), import('./library.js'), window.Firebase.listSchemes(user.uid)]);
+    if (state.user?.uid !== user.uid) return;
+    progressions = { uid: user.uid, earned, library, schemes };
+    if (state.view !== 'day') return;
+    const { currentWeek: week, currentDayIdx: dayIdx } = state;
+    getExercises(week, dayIdx).forEach((ex, exIdx) => { if (lastHolds(week, dayIdx, exIdx)) drawSets(week, dayIdx, exIdx); });
+    showEarned(week, dayIdx);
+  } catch (e) {
+    console.warn('Could not load the progressions', e);
+  }
+}
+
+const editedCards = new Set(); // as in lastRaise: the cards that were logged on since the app was opened
+const raisedKey = (key) => `${state.profileId} ${key}`;
+
+// The person's own progression that an exercise follows, or null.
+function ownProgression(ex) {
+  if (state.readOnly || progressions?.uid !== state.user?.uid) return null;
+  const id = progressions.library.exerciseIdOf(exerciseName(ex.name), PROGRAM);
+  return progressions.schemes.find((s) => s.id === state.links[id]?.schemeId) ?? null;
+}
+
+// For an exercise that progresses on hold time: { goal, holds }, the seconds to work up to and those of the last time at this weight.
+function lastHolds(week, dayIdx, exIdx) {
+  if (!progressions?.schemes.some((s) => s.method === 'time')) return null; // quick, as it's asked for every set
+  const exercises = getExercises(week, dayIdx);
+  const ex = exercises[exIdx];
+  if (!plannedSets(ex).hold || ownProgression(ex)?.method !== 'time') return null;
+  const same = (w) => (PROGRAM[w]?.days ?? []).flatMap((_, d) => getExercises(w, d).map((line, i) => ({ line, week: w, at: [w, d, i] })).filter(({ line }) => line.name === ex.name));
+  const all = [1, 2, 3, 4, 5, 6, 7, 8].flatMap(same);
+  const goal = progressions.earned.holdGoal(all.map((m) => m.line));
+  const sets = all.filter((m) => m.week < week || (m.week === week && m.at[1] < dayIdx)).map((m) => loggedSets(m.at.join('-')).filter((s) => s.done && s.hold)).findLast((s) => s.length);
+  const machine = machineOf(ex);
+  const asked = ex.targetKg ?? suggestedWeight(exercises, exIdx);
+  const planned = machine && asked != null ? machineMath.settingFor(machine, Number(asked))?.kg : asked;
+  // More weight than last time: the hold starts over.
+  const heavier = sets && planned != null && Number(planned) > Number(loggedRealKg(sets[0])) + 0.5;
+  return { goal, holds: heavier || !sets ? [] : sets.map((s) => s.hold) };
+}
+
+function earnedOn(week, dayIdx, exIdx) {
+  const choice = state.earning[exerciseName(getExercises(week, dayIdx)[exIdx].name)];
+  return choice?.on ? workOut('earnedWeight', [week, dayIdx, exIdx], { step: choice.step, raised: choice.raised }) : null;
+}
+
+// What the RPE of the first set says about the coming weeks. Only for exercises with an e1RM.
+function askLift(week, dayIdx, exIdx) {
+  const ex = getExercises(week, dayIdx)[exIdx];
+  if (!e1rmOf(ex)) return null;
+  const { on = false, raised = {} } = state.earning[exerciseName(ex.name)] || {};
+  return workOut('weightsFromLift', [week, dayIdx, exIdx], { part: (reps, rpe) => RPE_CHART[String(rpe)]?.[reps - 1], raised, earns: on });
+}
+
+function fromLift(week, dayIdx, exIdx) {
+  const lift = askLift(week, dayIdx, exIdx);
+  return lift?.later ? null : lift;
+}
+
+// Only right after logging, not on every older week that's opened.
+const laterHtml = (key, text, week) => (editedCards.has(raisedKey(key)) ? `<p class="note">${text}, but week ${week} is logged already. What's next shows there.</p>` : '');
+
+function workOut(what, at, more) {
+  if (state.readOnly || !machineMath || !state.machineList || progressions?.uid !== state.user?.uid) return null;
+  const [week, dayIdx, exIdx] = at;
+  try {
+    return progressions.earned[what]({
+      profile: state, program: PROGRAM, schemes: progressions.schemes, at,
+      sets: (of) => loggedSets(of.join('-')), real: loggedRealKg, machine: machineOf(getExercises(week, dayIdx)[exIdx]),
+      suggested: ([w, d, i]) => suggestedWeight(getExercises(w, d), i), ...more
+    });
+  } catch (e) {
+    console.warn('Could not work out what was earned', e); // the card works without it
+    return null;
+  }
+}
+
+// "week 2", "weeks 2 and 3", "weeks 2–4 and 6–8"
+function weekList(weeks) {
+  const runs = [];
+  weeks.forEach((w) => { if (runs.at(-1)?.at(-1) === w - 1) runs.at(-1).push(w); else runs.push([w]); });
+  const parts = runs.flatMap((run) => (run.length > 2 ? [`${run[0]}–${run.at(-1)}`] : run));
+  return `week${weeks.length > 1 ? 's' : ''} ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ` : ''}${parts.at(-1)}`;
+}
+
+function earnedHtml(week, dayIdx, exIdx) {
+  const key = getLogKey(week, dayIdx, exIdx);
+  const earned = earnedOn(week, dayIdx, exIdx);
+  if (!earned || (earned.kind === 'more' && Number(state.logs[key]?.keptAt) >= earned.kg)) return liftHtml(week, dayIdx, exIdx);
+  const at = `${week},${dayIdx},${exIdx}`;
+  const name = escapeHtml(earned.exercise);
+  const machine = machineOf(getExercises(week, dayIdx)[exIdx]);
+  const weight = (kg) => (machine && machineWeightHtml(machine, kg)) || `<strong>${escapeHtml(kg)}</strong> kg`;
+  if (earned.kind === 'later') return laterHtml(key, 'You earned more weight here', earned.week);
+  if (earned.kind === 'hold') return '<p>Every set reached the top of the range. Fill in how long you held them to see if you can add weight.</p>';
+  if (earned.kind === 'machine') return `<p>You've earned more weight. Its plan has the machine's numbers, so choose a measured machine for ${name} in Edit to see how much to add.</p>`;
+  if (earned.kind === 'heaviest') return `<p>You've earned more weight, but ${escapeHtml(machineName(machine))} doesn't go any higher.</p>`;
+  if (earned.kind === 'planned') {
+    const undo = lastRaise[raisedKey(key)] ? ` <button class="earned-undo" onclick="undoEarned(${at})">Undo</button>` : '';
+    return `<p>You've earned more. Week ${earned.week} is planned at ${weight(earned.kg)}.${undo}</p>`;
+  }
+  const weeks = earned.raise.map((r) => r.week);
+  const more = earned.added > earned.step + 0.05 ? `That's +${earned.added} kg real, your step is ${earned.step}: the machine has nothing in between. ` : '';
+  const light = earned.light.length ? ` ${weekList(earned.light.map((l) => l.week)).replace('w', 'W')} stay${earned.light.length > 1 ? '' : 's'} light.` : '';
+  const e1rm = earned.fromE1rm ? ` ${weeks.length > 1 ? 'The changed weeks' : `Week ${weeks[0]}`} won't follow the e1RM (${e1rmOf(getExercises(week, dayIdx)[exIdx])} kg) any more. It's kept, and you can go back to it in Edit.` : '';
+  return `<p>You've earned more: ${weight(earned.kg)} next time</p>
+    <p class="note">${earned.goal ? `Every set was held for ${earned.goal} s. The hold starts over with the new weight. ` : ''}${more}Changes ${weekList(weeks)}.${light}${e1rm}</p>
+    <div class="earned-buttons"><button class="btn btn-primary" onclick="useEarned(${at})">Use</button><button class="btn btn-secondary" onclick="keepWeight(${at})">Not now</button></div>`;
+}
+
+// "35 kg × 5 at RPE 8", to tell whether a lift is still the one the person said "Not now" to.
+const liftText = ({ used, reps, rpe }) => `${used} kg × ${reps} at RPE ${rpe}`;
+
+function liftHtml(week, dayIdx, exIdx) {
+  const key = getLogKey(week, dayIdx, exIdx);
+  const at = `${week},${dayIdx},${exIdx}`;
+  const ex = getExercises(week, dayIdx)[exIdx];
+  const lift = askLift(week, dayIdx, exIdx);
+  if (lift?.later) return laterHtml(key, "This lift isn't what the plan had", lift.later);
+  if (!lift || state.logs[key]?.keptLift === liftText(lift)) {
+    const last = lastRaise[raisedKey(key)];
+    return last ? `<p>${weekList(last.weeks).replace('w', 'W')} changed. <button class="earned-undo" onclick="undoEarned(${at})">Undo</button></p>` : '';
+  }
+  const machine = machineOf(ex);
+  const weight = (kg) => (machine && machineWeightHtml(machine, kg)) || `<strong>${escapeHtml(kg)}</strong> kg`;
+  return `<p>You did ${escapeHtml(liftText(lift))}${machine ? ' (real)' : ''}. Adjust the coming weeks to this lift?</p>
+    <div class="earned-weeks">${lift.weeks.map((w) => `<label><input type="checkbox" value="${escapeHtml(w.key)}" ${w.pick ? 'checked' : ''} /><span>Week ${w.week}: ${weight(w.kg)}<small>was ${escapeHtml(w.now)} kg${machine ? ' real' : ''}</small></span></label>`).join('')}</div>
+    <p class="note">Worked out for each week's own reps and RPE. The e1RM (${escapeHtml(e1rmOf(ex))} kg) stays as it is, and you can go back to it in Edit.</p>
+    <div class="earned-buttons"><button class="btn btn-primary" onclick="useLift(${at})">Adjust</button><button class="btn btn-secondary" onclick="keepWeight(${at})">Not now</button></div>`;
+}
+
+// Also the other cards: a back-off's sets can decide what the top set earned.
+function showEarned(week, dayIdx) {
+  getExercises(week, dayIdx).forEach((_, exIdx) => {
+    const el = document.getElementById(`earned-${getLogKey(week, dayIdx, exIdx)}`);
+    if (!el) return;
+    const html = earnedHtml(week, dayIdx, exIdx);
+    if (el.shown !== html) el.innerHTML = el.shown = html;
+  });
+}
+
+// A moment later, so that nothing moves under a tap that's still going on.
+let earnedTimer = null;
+function showEarnedSoon(week, dayIdx) {
+  clearTimeout(earnedTimer);
+  earnedTimer = setTimeout(() => showEarned(week, dayIdx), 250);
+}
+
+function saveTargets(data) {
+  flushPendingSave();
+  Object.assign(state, data);
+  window.Firebase.saveProfileData(state.user.uid, state.profileId, data, { waitForServer: false });
+}
+
+// Gives the weeks in changes ({ week, key, kg, before }) their new weight, and keeps what they had.
+function raiseWeeks(week, dayIdx, exIdx, changes) {
+  const data = progressions.earned.changeTargets(state, PROGRAM, progressions.schemes, [week, dayIdx, exIdx], changes.map(({ key, kg }) => ({ key, kg })));
+  if (!data) return;
+  const name = exerciseName(getExercises(week, dayIdx)[exIdx].name);
+  const choice = { on: false, step: null, raised: {}, ...state.earning[name] };
+  // What a week had before its first change is what it goes back to.
+  const raised = Object.fromEntries(changes.map(({ key, kg, before }) => [key, { kg, before: choice.raised[key]?.kg === before && before != null ? choice.raised[key].before : before }]));
+  lastRaise[raisedKey(getLogKey(week, dayIdx, exIdx))] = { weeks: changes.map((c) => c.week), changes: changes.map(({ key, kg, before }) => ({ key, kg: before, from: kg })), raised: choice.raised };
+  saveTargets({ ...data, earning: { ...state.earning, [name]: { ...choice, raised: { ...choice.raised, ...raised } } } });
+  showEarned(week, dayIdx);
+  const weights = [...new Set(changes.map((c) => c.kg))];
+  showToast(`${weekList(changes.map((c) => c.week)).replace('w', 'W')} changed${weights.length > 1 ? '' : ` to ${weights[0]} kg real`}`);
+}
+
+function useEarned(week, dayIdx, exIdx) {
+  const earned = earnedOn(week, dayIdx, exIdx);
+  if (earned?.kind === 'more') raiseWeeks(week, dayIdx, exIdx, earned.raise.map((r) => ({ ...r, kg: earned.kg })));
+}
+
+function useLift(week, dayIdx, exIdx) {
+  const lift = fromLift(week, dayIdx, exIdx);
+  const ticked = [...document.querySelectorAll(`#earned-${getLogKey(week, dayIdx, exIdx)} input:checked`)].map((el) => el.value);
+  const changes = lift?.weeks.filter((w) => ticked.includes(w.key)) || [];
+  if (!changes.length) return showToast('Choose at least one week');
+  raiseWeeks(week, dayIdx, exIdx, changes);
+  setKept(getLogKey(week, dayIdx, exIdx), { ...keptOf(state.logs[getLogKey(week, dayIdx, exIdx)]), keptLift: liftText(lift) }); // so the weeks that were left out aren't asked again
+  showEarned(week, dayIdx);
+}
+
+// Only the weeks that still have that weight: one that was changed or logged since stays as it is.
+function undoEarned(week, dayIdx, exIdx) {
+  const key = raisedKey(getLogKey(week, dayIdx, exIdx));
+  const { changes, raised } = lastRaise[key];
+  const name = exerciseName(getExercises(week, dayIdx)[exIdx].name);
+  const data = progressions.earned.changeTargets(state, PROGRAM, progressions.schemes, [week, dayIdx, exIdx], changes);
+  delete lastRaise[key];
+  const log = getLogKey(week, dayIdx, exIdx);
+  setKept(log, { ...keptOf(state.logs[log]), keptLift: null });
+  if (data) saveTargets({ ...data, earning: { ...state.earning, [name]: { ...state.earning[name], raised } } });
+  showEarned(week, dayIdx);
+  showToast(data ? 'The weeks are as they were' : 'Those weeks have changed since, so nothing was undone', 3000);
+}
+
+// The raised weeks of the exercise in the form that can still go back: not logged, and not changed since.
+function raisedWeeks() {
+  const { week, dayIdx, exIdx, progression } = state.editing;
+  const { raised = {} } = state.earning[exerciseName(getExercises(week, dayIdx)[exIdx].name)] || {};
+  return Object.entries(progression?.places || {}).filter(([at, p]) => p.exerciseId === progression.exercise.id && raised[p.key] && !progressions.earned.isDone(state.logs[at]))
+    .filter(([at, p]) => { const [w, d, i] = at.split('-').map(Number); return getExercises(w, d)[i].targetKg === raised[p.key].kg; })
+    .map(([at, { key }]) => ({ week: Number(at.split('-')[0]), key, ...raised[key] })).sort((a, b) => a.week - b.week);
+}
+
+function lowerRaisedWeeks() {
+  const { week, dayIdx, exIdx } = state.editing;
+  const name = exerciseName(getExercises(week, dayIdx)[exIdx].name);
+  const weeks = raisedWeeks();
+  const data = progressions.earned.changeTargets(state, PROGRAM, progressions.schemes, [week, dayIdx, exIdx], weeks.map(({ key, kg, before }) => ({ key, kg: before, from: kg })));
+  saveTargets({ ...data, earning: { ...state.earning, [name]: { ...state.earning[name], raised: {} } } });
+  closeModal();
+  render();
+  showToast(`${weekList(weeks.map((w) => w.week)).replace('w', 'W')} ${weeks.length > 1 ? 'have' : 'has'} the weight from before again`, 3000);
+}
+
+function keepWeight(week, dayIdx, exIdx) {
+  const key = getLogKey(week, dayIdx, exIdx);
+  const earned = earnedOn(week, dayIdx, exIdx);
+  const lift = fromLift(week, dayIdx, exIdx);
+  const earnedMore = earned?.kind === 'more' && !(Number(state.logs[key].keptAt) >= earned.kg);
+  if (!earnedMore && !lift) return;
+  // Not now to more weight is also Not now to what the same lift says about the weeks.
+  const kept = { ...(earnedMore ? { keptAt: earned.kg } : {}), ...(lift ? { keptLift: liftText(lift) } : {}) };
+  const before = keptOf(state.logs[key]);
+  const set = (answers) => {
+    setKept(key, answers);
+    showEarned(week, dayIdx);
+  };
+  set({ ...before, ...kept });
+  const { profileId } = state;
+  showToast('The plan stays as it is', 5000, { label: 'Undo', run: () => { if (state.profileId === profileId) set(before); } });
 }
 
 // ========== A WEIGHT ON A MACHINE ==========
@@ -3671,6 +3976,13 @@ function noteRealTarget(note) {
   return m ? Number(m[1]) : null;
 }
 
+// The note as the card shows it: without "Target 26.3 kg." at its start once the exercise has another target than that.
+function shownNote(ex) {
+  const note = String(ex.note || '');
+  const m = ex.targetKg == null ? null : note.match(/^Target ([\d.]+) kg(?: on stack \(~[\d.]+ kg real\))?\.\s*/i);
+  return m && Number(ex.targetKg) !== (noteRealTarget(note) ?? Number(m[1])) ? note.slice(m[0].length) : note;
+}
+
 // A back-off's weight as a part (0-1) of the top set's: its own value, or else what the note says. Like partOfTop() in
 // library.js.
 function percentOfTop(ex) {
@@ -3691,8 +4003,7 @@ const weightOfLine = (ex, e1rm) => weightFromE1rm(e1rm, { percent: ex.percent, r
 const suggestedWeight = (exercises, exIdx, e1rm = e1rmOf(exercises[exIdx])) =>
   weightFromTop(exercises, exIdx, e1rm) ?? weightOfLine(exercises[exIdx], e1rm);
 
-// What a back-off's share of the top set comes to, from that top set's target. Always real weight, never what was logged:
-// that can be a machine's stack.
+// What a back-off's share of the top set comes to, from that top set's target. Always real weight.
 function weightFromTop(exercises, exIdx, e1rm) {
   const ex = exercises[exIdx];
   const part = percentOfTop(ex);
@@ -3702,13 +4013,31 @@ function weightFromTop(exercises, exIdx, e1rm) {
   return target ? mround(target * part, 0.5) : null;
 }
 
-// The target on a workout card, in real kg. A target of its own comes before a back-off's share of the top set, and
-// that before the e1RM.
-function targetHtml(exercises, exIdx) {
+// The same once the top set is done that day: { kg, top }, from its real weight. null before that, and for a back-off with a target of
+// its own.
+function topLifted(week, dayIdx, exIdx) {
+  const exercises = getExercises(week, dayIdx);
   const ex = exercises[exIdx];
   const part = percentOfTop(ex);
-  const kg = ex.targetKg ?? suggestedWeight(exercises, exIdx);
-  const share = part == null ? '' : `${Math.round(part * 1000) / 10}% of top set`;
+  if (part == null || ex.targetKg != null) return null;
+  const top = exercises.findLastIndex((e, i) => i < exIdx && exerciseName(e.name) === exerciseName(ex.name) && percentOfTop(e) == null);
+  const kg = top < 0 ? 0 : Number(loggedSets(getLogKey(week, dayIdx, top)).filter((s) => s.done).map(loggedRealKg).find((real) => Number(real) > 0) ?? 0);
+  return kg > 0 ? { kg: mround(kg * part, 0.5), top: kg } : null;
+}
+
+// The target on a workout card, in real kg. A target of its own comes before a back-off's share of the top set, and
+// that before the e1RM.
+function targetHtml(exercises, exIdx, week = null, dayIdx = null) {
+  const last = week === null ? null : lastHolds(week, dayIdx, exIdx);
+  const holds = last ? `<div class="meta-item">${last.holds.length ? `Last hold ${last.holds.map(escapeHtml).join(', ')} s, more` : 'More'} weight at ${last.goal} s</div>` : '';
+  return targetWeightHtml(exercises, exIdx, week === null ? null : topLifted(week, dayIdx, exIdx)) + holds;
+}
+
+function targetWeightHtml(exercises, exIdx, lifted) {
+  const ex = exercises[exIdx];
+  const part = percentOfTop(ex);
+  const kg = ex.targetKg ?? lifted?.kg ?? suggestedWeight(exercises, exIdx);
+  const share = part == null ? '' : `${Math.round(part * 1000) / 10}% of ${lifted ? `the ${escapeHtml(lifted.top)} kg you did` : 'top set'}`;
   const machine = machineOf(ex);
   if (machine) {
     const onMachine = kg == null ? null : machineWeightHtml(machine, kg);
@@ -3731,8 +4060,8 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
     </div>`;
   const e1rm = e1rmOf(ex);
   return `
-    ${isNew ? nameField : ''}
-    <div class="form-row">
+    ${isNew ? `${nameField}<div id="add-progression"></div>` : ''}
+    <div class="form-row" id="edit-sets-group">
       <div class="form-group">
         <label>Sets</label>
         <input type="text" id="edit-sets" placeholder="3" value="${escapeHtml(ex.sets || '')}" />
@@ -3742,11 +4071,11 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
         <input type="text" id="edit-reps" placeholder="10-12" value="${escapeHtml(ex.reps || '')}" />
       </div>
     </div>
-    <div class="form-group">
+    <div class="form-group" id="edit-intensity-group">
       <label>Intensity (e.g. 75%, RPE 7, or leave blank)</label>
       <input type="text" id="edit-intensity" placeholder="RPE 7" value="${escapeHtml(ex.intensity || '')}" />
     </div>
-    <div class="form-group">
+    <div class="form-group" id="edit-target-group">
       <label>Target weight, real kg</label>
       <input type="text" inputmode="decimal" id="edit-target" placeholder="${suggested ?? '—'}" value="${escapeHtml(ex.targetKg ?? (percentOfTop(ex) == null && suggested == null ? noteRealTarget(ex.note) : null) ?? '')}" />
     </div>
@@ -3755,6 +4084,7 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
       <div id="edit-machine"></div>
     </div>
     <label class="form-check ${ex.lift ? 'hidden' : ''}" id="edit-sides-group"><input type="checkbox" id="edit-sides" ${!isNew && isEachSide(ex) ? 'checked' : ''} /> Log left and right arm separately (all weeks)</label>
+    ${isNew ? '' : earningFieldHtml(ex, e1rm)}
     <div class="form-group note-field" id="edit-note-group">
       <div class="note-field-head">
         <label for="edit-note">Note (equipment, etc.)</label>
@@ -3773,7 +4103,7 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
         <label>% of top set</label>
         <input type="text" inputmode="decimal" id="edit-top" placeholder="85" value="${escapeHtml(percentOfTop(ex) == null ? '' : Math.round(percentOfTop(ex) * 1000) / 10)}" />
       </div>
-      <div class="form-group ${state.trackSbd === false ? 'hidden' : ''}">
+      <div class="form-group ${state.trackSbd === false ? 'hidden' : ''}" id="edit-lift-group">
         <label>Lift for load calc (optional)</label>
         <select id="edit-lift">
           <option value="" ${!ex.lift ? 'selected' : ''}>None (accessory)</option>
@@ -3783,7 +4113,7 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
         </select>
       </div>
       ${trackedLiftFormGroupHtml(ex.trackedId || null)}
-      <div class="form-group">
+      <div class="form-group" id="edit-type-group">
         <label>Type</label>
         <select id="edit-type">
           <option value="percentage" ${ex.type === 'percentage' ? 'selected' : ''}>Percentage of 1RM</option>
@@ -3797,6 +4127,23 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
       </div>
     </details>
   `;
+}
+
+function earningFieldHtml(ex, e1rm) {
+  const { on = false, step = null } = state.earning[exerciseName(ex.name)] || {};
+  return `<div id="edit-earning-group" class="${ex.lift ? 'hidden' : ''}">
+      <label class="form-check" id="edit-earning-label"><input type="checkbox" id="edit-earning" ${on ? 'checked' : ''} onchange="document.getElementById('edit-earning-more').classList.toggle('hidden', !this.checked)" /> Suggest more weight when every set earns it (all weeks)</label>
+      <div id="edit-earning-more" class="${on ? '' : 'hidden'}">
+        <div class="form-group">
+          <label for="edit-step">How much to add, real kg</label>
+          <input type="text" inputmode="decimal" id="edit-step" placeholder="1" value="${step ?? ''}" />
+          ${e1rm ? `<p class="note">The e1RM (${escapeHtml(e1rm)} kg) gives this exercise its weights now. A week you raise gets a weight of its own instead. The e1RM is kept, so you can go back to it here.</p>` : ''}
+        </div>
+      </div>
+      <p id="edit-keeps" class="note form-group hidden"></p>
+      <div id="edit-raised" class="form-group"></div>
+      <div id="edit-repeat" class="form-group"></div>
+    </div>`;
 }
 
 // Shared by openEditModal/openAddModal - wires the cross-field show/hide behavior once
@@ -3823,6 +4170,7 @@ function wireExerciseFormFieldListeners() {
     document.getElementById('edit-tracked-group').classList.toggle('hidden', !!e.target.value);
     document.getElementById('edit-e1rm-group').classList.toggle('hidden', !!e.target.value);
     document.getElementById('edit-machine-group').classList.toggle('hidden', !!e.target.value);
+    document.getElementById('edit-earning-group')?.classList.toggle('hidden', !!e.target.value);
     if (e.target.value) document.getElementById('edit-tracked-new-group').classList.add('hidden');
   });
 }
@@ -3884,23 +4232,28 @@ function openEditModal(week, dayIdx, exIdx) {
 }
 
 // ========== AN EXERCISE'S PROGRESSION ==========
+function schemeOptions(workouts, resolved, ownSchemes, current = null) {
+  const option = (s) => `<option value="${escapeHtml(s.id)}" ${s.id === current ? 'selected' : ''}>${escapeHtml(workouts.nameInList(s, ownSchemes))}</option>`;
+  return [['Armwrestling', 'armwrestling'], ['Other', 'accessory'], ['TSA originals', 'original']]
+    .map(([title, category]) => `<optgroup label="${title}">${resolved.schemes.filter((s) => s.category === category && (!s.archived || s.id === current)).map(option).join('')}</optgroup>`).join('');
+}
+
 // Which progression the exercise follows, at the top of the form. Filled in once it's loaded; until then the form works
 // as it does without one.
 async function showProgressionInForm(editing) {
   try {
     const schemes = await window.Firebase.listSchemes(state.user.uid);
     const workouts = await import('./workouts.js');
+    const { defaultStep, keepsWeight, METHODS } = await import('./library.js');
     if (state.editing !== editing) return;
     const { week, dayIdx, exIdx } = editing;
     const found = workouts.progressionOf(state, PROGRAM, schemes, week, dayIdx, exIdx);
     if (!found) return;
     Object.assign(editing, { workouts, schemes, progression: found });
-    const groups = [['Armwrestling', 'armwrestling'], ['Other', 'accessory'], ['TSA originals', 'original']];
-    const option = (s) => `<option value="${escapeHtml(s.id)}" ${s.id === found.scheme.id ? 'selected' : ''}>${escapeHtml(workouts.nameInList(s, schemes))}</option>`;
     document.getElementById('edit-progression').innerHTML = `
       <div class="form-group">
         <label for="edit-scheme">Progression${found.locked ? ' (locked)' : ''}</label>
-        <select id="edit-scheme" ${found.locked ? 'disabled' : ''}>${groups.map(([title, category]) => `<optgroup label="${title}">${found.resolved.schemes.filter((s) => s.category === category && (!s.archived || s.id === found.scheme.id)).map(option).join('')}</optgroup>`).join('')}</select>
+        <select id="edit-scheme" ${found.locked ? 'disabled' : ''}>${schemeOptions(workouts, found.resolved, schemes, found.scheme.id)}</select>
         ${found.locked ? '<p class="note">To follow another progression, connect the exercise on the board.</p>' : ''}
       </div>
       ${IS_NATIVE ? '' : '<button class="btn btn-secondary btn-block board-entry" onclick="openOnBoard()">Open on the board</button>'}`;
@@ -3908,6 +4261,28 @@ async function showProgressionInForm(editing) {
     if (!target.value && found.group.targetKg != null) target.value = found.group.targetKg;
     showMachineWeight();
     if (found.group.kind === 'backoff') document.getElementById('edit-top-group').classList.remove('hidden');
+    document.getElementById('edit-step').placeholder = defaultStep(found.scheme.rules);
+    const again = workouts.repeatWeek(state, PROGRAM, schemes, [week, dayIdx, exIdx]);
+    const undo = lastRepeat?.profileId === state.profileId && lastRepeat.undo.id === found.exercise.id;
+    document.getElementById('edit-repeat').innerHTML = `
+      ${again ? `<button type="button" class="btn btn-secondary btn-block" onclick="askRepeat()">Repeat week ${week} next week</button>` : ''}
+      ${undo ? `<button type="button" class="btn btn-secondary btn-block mt-2" onclick="undoRepeated()">Undo: week ${lastRepeat.week} was repeated</button>` : ''}`;
+    const showKeeps = () => {
+      const scheme = found.resolved.schemes.find((s) => s.id === document.getElementById('edit-scheme').value);
+      const keeps = keepsWeight(scheme);
+      const text = document.getElementById('edit-keeps');
+      document.getElementById('edit-earning-label').classList.toggle('hidden', keeps);
+      document.getElementById('edit-earning-more').classList.toggle('hidden', keeps || !document.getElementById('edit-earning').checked);
+      text.classList.toggle('hidden', !keeps);
+      text.textContent = keeps ? `${scheme.name} keeps the weight the same (${METHODS[scheme.method]}), so more weight is never suggested. That's its Method on the board.` : '';
+    };
+    document.getElementById('edit-scheme').addEventListener('change', showKeeps);
+    showKeeps();
+    const raised = progressions ? raisedWeeks() : [];
+    if (raised.length) {
+      const followsE1rm = raised.every((r) => r.before === null) && e1rmOf(getExercises(week, dayIdx)[exIdx]);
+      document.getElementById('edit-raised').innerHTML = `<button type="button" class="btn btn-secondary btn-block" onclick="lowerRaisedWeeks()">${followsE1rm ? 'Go back to the e1RM' : 'Go back to the weights from before'} in ${weekList(raised.map((r) => r.week))}</button>`;
+    }
   } catch (e) {
     console.warn('Could not load the progression', e);
   }
@@ -3978,6 +4353,38 @@ function reviewConnection(result, line) {
   document.getElementById('confirm-progression').onclick = () => finishProgression(result, plan.data.customExercises, 'Progression changed', { logs: plan.data.logs, workoutsUndo: plan.undo });
 }
 
+// ========== DOING A WEEK AGAIN ==========
+let lastRepeat = null; // { profileId, week, undo }, since the app was opened
+
+function askRepeat() {
+  const { workouts, progression, schemes, week, dayIdx, exIdx } = state.editing;
+  const plan = workouts.repeatWeek(state, PROGRAM, schemes, [week, dayIdx, exIdx]);
+  if (plan.logged) { showToast(workouts.loggedText(plan), 5000); return; }
+  askInModal(`Repeat week ${week}?`, `${workouts.repeatHtml(plan, week, progression.resolved.exercises)}
+    ${plan.changes.length ? `<button id="confirm-repeat" class="btn btn-primary btn-block mt-4">Repeat week ${week}</button>` : ''}`);
+  document.getElementById('confirm-repeat')?.addEventListener('click', () => {
+    const { profileId } = state;
+    saveMoved(plan.data);
+    lastRepeat = { profileId, week, undo: plan.undo, workouts };
+    showToast(`Week ${week} comes again in week ${week + 1}`, 6000, { label: 'Undo', run: () => { if (state.profileId === profileId) undoRepeated(); } });
+  });
+}
+
+function undoRepeated() {
+  const data = lastRepeat?.workouts.undoRepeat(state, lastRepeat.undo);
+  if (data) saveMoved(data);
+  else closeModal();
+  lastRepeat = null;
+  showToast(data ? 'The weeks are as they were' : 'Those days have changed since, so nothing was undone', 4000);
+}
+
+function saveMoved(data) {
+  forgetRows();
+  saveTargets(data);
+  if (!document.getElementById('modal-overlay').classList.contains('hidden')) closeModal();
+  render();
+}
+
 // The second step of a form: a question in the same window. Closing it changes nothing.
 function askInModal(title, html) {
   document.getElementById('modal-title').textContent = title;
@@ -3993,6 +4400,7 @@ function finishProgression({ links, schemes }, customExercises, message, more = 
   state.customExercises = customExercises;
   if (more.logs) state.logs = more.logs;
   schemes.forEach((s) => window.Firebase.saveScheme(state.user.uid, s));
+  if (progressions) progressions.schemes = [...progressions.schemes.filter((s) => !schemes.some((x) => x.id === s.id)), ...schemes];
   window.Firebase.saveProfileData(state.user.uid, state.profileId, data, { waitForServer: false });
   closeModal();
   render();
@@ -4008,6 +4416,54 @@ function openAddModal(week, dayIdx) {
   wireExerciseFormFieldListeners();
 
   openModalOverlay();
+  showProgressionsToAdd(state.editing);
+}
+
+// Without one the exercise is added to this day only, as it's filled in. With one the progression says what its sets are.
+async function showProgressionsToAdd(editing) {
+  try {
+    const schemes = await window.Firebase.listSchemes(state.user.uid);
+    const workouts = await import('./workouts.js');
+    if (state.editing !== editing) return;
+    const resolved = workouts.resolveProfile(state, PROGRAM, schemes);
+    Object.assign(editing, { workouts, schemes, resolved });
+    const { week } = editing;
+    document.getElementById('add-progression').innerHTML = `
+      <div class="form-group">
+        <label for="add-scheme">Progression</label>
+        <select id="add-scheme"><option value="">None, only this day</option>${schemeOptions(workouts, resolved, schemes)}</select>
+        <p class="note hidden" id="add-scheme-note">It decides the sets, reps and RPE, ${week > 1 ? `from week ${week} on` : 'in every week it has'}. You see them before anything is added.</p>
+      </div>`;
+    document.getElementById('add-scheme').addEventListener('change', (e) => {
+      const picked = !!e.target.value;
+      for (const id of ['edit-sets-group', 'edit-intensity-group', 'edit-target-group', 'edit-type-group']) document.getElementById(id).classList.toggle('hidden', picked);
+      document.getElementById('edit-lift-group').classList.toggle('hidden', picked || state.trackSbd === false);
+      document.getElementById('add-scheme-note').classList.toggle('hidden', !picked);
+    });
+  } catch (e) {
+    console.warn('Could not load the progressions', e);
+  }
+}
+
+// line: what was filled in. saveRest: saves the fields that count for the exercise as a whole.
+function reviewAdding(line, saveRest) {
+  const { workouts, schemes, resolved, week, dayIdx } = state.editing;
+  const plan = workouts.addWithProgression(state, PROGRAM, schemes, { week, dayIdx, line, schemeId: document.getElementById('add-scheme').value });
+  if (plan.error) { showToast(plan.error, 5000); return; }
+  if (!plan.changes.length) { showToast(`That progression has nothing from week ${week} on`, 4000); return; }
+  askInModal(`Add ${plan.exercise}?`, `${workouts.addHtml(plan, resolved.exercises)}
+    <button id="confirm-add" class="btn btn-primary btn-block mt-4">Add exercise</button>`);
+  document.getElementById('confirm-add').onclick = () => {
+    const { profileId } = state;
+    saveRest();
+    finishProgression({ links: plan.data.links, schemes: plan.schemes }, plan.data.customExercises, '');
+    showToast('Exercise added', 6000, { label: 'Undo', run: () => {
+      if (state.profileId !== profileId) return;
+      const data = workouts.undoAdd(state, plan.undo);
+      if (data) saveMoved(data);
+      showToast(data ? `${plan.exercise} is taken out again` : 'Those days have changed since, so nothing was undone', 4000);
+    } });
+  };
 }
 
 function openModalOverlay() {
@@ -4148,8 +4604,23 @@ function saveModalExercise() {
   if (target > 0 || old.targetKg != null) newEx.targetKg = target > 0 ? target : null;
   if (topPart > 0 || percentOfTop(old) != null) newEx.percentOfTop = topPart > 0 ? topPart / 100 : null;
 
+  if (mode === 'add' && document.getElementById('add-scheme')?.value) {
+    const { machinePicked, machineId } = state.editing;
+    const e1rm = decimal('edit-e1rm');
+    const { checked, defaultChecked } = document.getElementById('edit-sides');
+    const exercise = exerciseName(name);
+    reviewAdding({ name, note, trackedId }, () => {
+      if (trackedSel === '__new__') saveState();
+      saveE1rm(exercise, e1rm, mode);
+      if (machinePicked) chooseMachine(exercise, machineId);
+      if (checked !== defaultChecked) saveEachSide(exercise, checked);
+    });
+    return;
+  }
+
   if (mode === 'edit' && ['sets', 'reps'].some((f) => String(newEx[f] ?? '') !== String(old[f] ?? ''))) writeOutSets(getLogKey(week, dayIdx, exIdx));
   if (!lift) saveE1rm(name, decimal('edit-e1rm'), mode);
+  if (!lift && mode === 'edit') saveEarning(name, !!document.getElementById('edit-earning').checked, decimal('edit-step'));
   if (!lift && state.editing.machinePicked) chooseMachine(name, state.editing.machineId);
   const sides = document.getElementById('edit-sides');
   const lostByRename = mode === 'edit' && name !== old.name && sides.checked && !isEachSide(newEx);
@@ -4177,6 +4648,16 @@ function saveE1rm(name, value, mode) {
   const { [key]: _, ...others } = state.e1rms;
   state.e1rms = kg ? { ...others, [key]: kg } : others;
   window.Firebase.saveProfileData(state.user.uid, state.profileId, { e1rms: state.e1rms }, { waitForServer: false });
+}
+
+// Saved by itself, only when it changes. Turning it off keeps the step and what's needed to go back.
+function saveEarning(name, on, value) {
+  const key = exerciseName(name);
+  const before = state.earning[key];
+  const step = value > 0 ? Math.min(value, 50) : null;
+  if (on === !!before?.on && step === (before?.step ?? null)) return;
+  state.earning = { ...state.earning, [key]: { raised: {}, ...before, on, step } };
+  window.Firebase.saveProfileData(state.user.uid, state.profileId, { earning: state.earning }, { waitForServer: false });
 }
 
 function deleteExercise() {
@@ -4412,6 +4893,7 @@ async function loadUserProfileContext(uid) {
   if (!IS_NATIVE) reopenBoardAfterReload(uid);
   watchMachines(uid);
   watchExerciseDetails(uid);
+  loadProgressions();
 }
 
 // Startup shows the cached profile list immediately; this picks up changes made on other devices.

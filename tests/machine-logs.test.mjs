@@ -21,11 +21,11 @@ test('a log keeps the number on the machine, its real weight and the machine', a
   const { app, state } = await start();
   assert.equal(app.saveLog(1, 0, 0, 'weightUsed', '40'), '40');
   app.saveLog(1, 0, 0, 'repsDone', '8');
-  assert.deepEqual(first(state), { weightUsed: '40', machine: 'stc', realKg: 28.6, repsDone: '8', done: true });
+  assert.deepEqual(first(state), { weightUsed: '40', machine: 'stc', realKg: 28.6, repsDone: '8', rpe: '8', done: true });
   assert.equal(text(app, state.logs['1-0-0']), '40 kg on STC &lt;b&gt; = 28.6 kg real');
   assert.equal(app.loggedWeightHtml(state.logs['1-0-0']), '40 (28.6 real)');
   app.saveLog(1, 0, 0, 'weightUsed', '');
-  assert.deepEqual(first(state), { repsDone: '8', done: true });
+  assert.deepEqual(first(state), { repsDone: '8', rpe: '8', done: true });
 });
 
 test('the progress chart uses the real weight', async () => {

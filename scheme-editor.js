@@ -9,9 +9,9 @@ const METHOD_HELP = {
   double: 'Add reps first. Once the sets reach the top of the rep range, the weight goes up and the reps start over.',
   percentage: "Each set is a percentage of the exercise's own 1RM.",
   rpe: 'You choose the weight, so that the set ends at the planned RPE.',
-  time: 'Hold for longer first. Once every set reaches the planned hold, the weight goes up.',
-  fixed: 'The weight stays the same, for speed and technique work.',
-  maintenance: 'No planned progress, for recovery and prehab.',
+  time: 'Hold for longer first. Once every set reaches the longest hold in the weeks, the weight goes up and the hold starts over.',
+  fixed: 'The weight stays the same, for speed and technique work. More weight is never suggested.',
+  maintenance: 'No planned progress, for recovery and prehab. More weight is never suggested.',
   custom: 'Your own rules. Write them in the note.'
 };
 const ADDS_WEIGHT = ['double', 'time', 'rpe', 'custom'];
@@ -275,6 +275,7 @@ function groupHtml(g, where, gi, groups) {
 function settingsHtml() {
   const option = (value, label, current) => `<option value="${value}" ${value === current ? 'selected' : ''}>${label}</option>`;
   const { rules } = scheme;
+  const goal = scheme.method === 'time' ? 'the longest hold' : 'the top of the range';
   const last = lastBodyWeek(scheme);
   const test = testGroup(scheme);
   return `
@@ -284,7 +285,7 @@ function settingsHtml() {
     ${ADDS_WEIGHT.includes(scheme.method) ? `
       <div class="scheme-field">When to add weight
         <select data-set="earnedBy" aria-label="When to add weight">
-          ${option('allSets', 'All sets reach the top of the range', rules?.earnedBy)}${option('topSet', 'The top set reaches the top of the range', rules?.earnedBy)}</select></div>
+          ${option('allSets', `All sets reach ${goal}`, rules?.earnedBy)}${option('topSet', `The top set reaches ${goal}`, rules?.earnedBy)}</select></div>
       <div class="scheme-pair">
         <label class="scheme-field">Add, kg<input data-set="increment" value="${rules?.increment ? (rules.increment.min === rules.increment.max ? rules.increment.min : `${rules.increment.min}-${rules.increment.max}`) : ''}" placeholder="1-2.5" /></label>
         <label class="scheme-field">Highest RPE<input data-set="maxRpe" inputmode="decimal" value="${num(rules?.maxRpe)}" placeholder="None" /></label>
