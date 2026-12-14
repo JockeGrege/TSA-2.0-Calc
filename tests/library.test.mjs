@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { addGroup, addWeek, analyzeProfile, applyChoices, blockWeeks, choiceFor, copyScheme, describeGroup, duplicateWeek, newScheme, originalLibrary, parseGroup, parseNote, parseNumber, parseRange, parseReps, removeWeek, setTest, testGroup } from '../library.js';
+import { nameInList, addGroup, addWeek, analyzeProfile, applyChoices, blockWeeks, choiceFor, copyScheme, describeGroup, duplicateWeek, newScheme, originalLibrary, parseGroup, parseNote, parseNumber, parseRange, parseReps, removeWeek, setTest, testGroup } from '../library.js';
 
 const PROGRAM = JSON.parse(readFileSync(new URL('../program_data.json', import.meta.url), 'utf8'));
 const RULE = 'Add 1-2.5 kg when all sets hit top of range; cap RPE 8.5.';
@@ -239,4 +239,13 @@ test('numbers can be typed with a comma, and stay within reason', () => {
   assert.deepEqual(parseRange('12-8'), { min: 8, max: 12 });
   assert.deepEqual(parseRange('10'), { min: 10, max: 10 });
   assert.equal(parseRange('abc'), null);
+});
+
+test('a worked-out progression is told apart from a saved one with the same name', () => {
+  const saved = { id: 'uuid', name: 'Top Set' };
+  const worked = { id: 'scheme-top-set', name: 'Top Set' };
+  assert.equal(nameInList(worked, [saved]), 'Top Set (from these workouts)');
+  assert.equal(nameInList(saved, [saved]), 'Top Set');
+  assert.equal(nameInList(worked, []), 'Top Set');
+  assert.equal(nameInList(worked, [{ ...saved, archived: true }]), 'Top Set'); // not in the list
 });

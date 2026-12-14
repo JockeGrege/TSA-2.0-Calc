@@ -53,7 +53,7 @@ export function profile(overrides = {}) {
 // device: what the browser's localStorage holds from earlier visits.
 // machines: the account's machines. details: what's chosen for its exercises, by id. signupOpen: the site lets people create an account.
 // slow: { id: ms } delays the first data of a profile. fire(type) triggers a window or document event.
-export async function startApp({ profiles, online = true, slow = {}, search = '', signedIn = true, device = {}, machines = [], details = {}, signupOpen = false }) {
+export async function startApp({ profiles, online = true, slow = {}, search = '', signedIn = true, device = {}, machines = [], details = {}, schemes = [], colors = {}, signupOpen = false }) {
   const stored = structuredClone(profiles);
   const elements = {};
   const element = (id) => (elements[id] ??= fakeElement());
@@ -88,7 +88,15 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
     watchUserDoc: () => () => {},
     listProfiles: async () => list(),
     setCurrentProfileId: async () => {},
-    listSchemes: async () => [],
+    listSchemes: async () => structuredClone(schemes),
+    loadLibrary: async () => structuredClone({ schemes, machines, exercises: details, colors, certain: online }),
+    async importProfile(uid, name, data, library) {
+      schemes.push(...structuredClone(library.schemes));
+      machines.push(...structuredClone(library.machines));
+      Object.entries(library.exercises).forEach(([id, values]) => { details[id] = { ...details[id], ...values }; });
+      colors.schemes = { ...colors.schemes, ...library.colors };
+      return Firebase.createProfile(uid, name, data);
+    },
     watchExerciseDetails: (uid, callback) => { callback(structuredClone(details)); return () => {}; },
     saveExerciseDetails: async (uid, id, values) => { details[id] = { ...details[id], ...values }; },
     watchMachines: (uid, callback) => { callback(structuredClone(machines)); return () => {}; },
@@ -145,6 +153,7 @@ export async function startApp({ profiles, online = true, slow = {}, search = ''
     addEventListener,
     confirm: () => true,
     alert() {},
+    crypto,
     fetch: async () => ({ json: async () => JSON.parse(PROGRAM_JSON) }),
     Firebase,
     ANVIL_SIGNUP_OPEN: signupOpen,

@@ -414,6 +414,49 @@ async function saveBoardColors(uid, boardColors) {
   applyLocally(setDoc(userDocRef(uid), { boardColors }, { mergeFields: ["boardColors"] }), "the board's colours");
 }
 
+// Everything the account's profiles can refer to, for an export or import: { schemes, machines (pictures included), exercises,
+// colors, certain }. An empty list on the device isn't trusted here: it may not have been loaded yet. certain: false if any of
+// it came from the device, so something could be missing.
+async function loadLibrary(uid) {
+  let certain = true;
+  const read = async (name) => {
+    const snap = await readDocs(collection(db, "users", uid, name), { allowEmpty: false });
+    if (snap.metadata.fromCache) certain = false;
+    return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+  };
+  const readColors = async () => {
+    const snap = await readDoc(userDocRef(uid));
+    if (snap.metadata.fromCache) certain = false;
+    return snap.data()?.boardColors || {};
+  };
+  const [schemes, equipment, exercises, colors] = await Promise.all([read("schemes"), read("equipment"), read("exercises"), readColors()]);
+  const pictures = new Map(equipment.filter((d) => d.pictureOf).map((d) => [d.pictureOf, d.picture]));
+  return {
+    schemes,
+    machines: equipment.filter((d) => !d.pictureOf).map((m) => ({ ...m, picture: pictures.get(m.id) ?? null })),
+    exercises: Object.fromEntries(exercises.map(({ id, ...details }) => [id, details])),
+    colors,
+    certain
+  };
+}
+
+// A new profile with what it needs in the library (see planImport() in transfer.js), all at once or not at all.
+async function importProfile(uid, name, seedData, library) {
+  const batch = writeBatch(db);
+  const updatedAt = serverTimestamp();
+  const ref = doc(profilesCollectionRef(uid));
+  batch.set(ref, { ...DEFAULT_PROFILE_DATA, ...seedData, name, createdAt: updatedAt, updatedAt });
+  library.schemes.forEach((s) => batch.set(schemeDocRef(uid, s.id), { ...s, updatedAt }));
+  library.machines.forEach(({ picture, ...m }) => {
+    batch.set(machineDocRef(uid, m.id), { ...m, updatedAt });
+    if (picture) batch.set(machinePictureRef(uid, m.id), { pictureOf: m.id, picture, updatedAt });
+  });
+  Object.entries(library.exercises).forEach(([id, details]) => batch.set(doc(db, "users", uid, "exercises", id), { ...details, updatedAt }, { merge: true }));
+  if (Object.keys(library.colors).length) batch.set(userDocRef(uid), { boardColors: { schemes: library.colors } }, { merge: true });
+  applyLocally(batch.commit(), "the imported profile");
+  return ref.id;
+}
+
 // ---------- Link sharing ----------
 // A shared profile has a read-only copy at shares/{code}, where code is the random part of its link. The profile's own
 // shareCode says which code is current; firestore.rules refuses every other one. Each time sharing is turned on it
@@ -560,6 +603,8 @@ window.Firebase = {
   saveExerciseDetails,
   loadBoardColors,
   saveBoardColors,
+  loadLibrary,
+  importProfile,
   createFirstProfileIfNeeded
 };
 

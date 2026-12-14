@@ -4,7 +4,7 @@
  */
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.8.1';
 // True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
 const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const HEADER_BRAND = '<span class="header-brand" role="img" aria-label="Anvil"></span>';
@@ -2787,48 +2787,35 @@ async function exportProfileHandler(profileId) {
   const p = state.profiles.find((x) => x.id === profileId);
   if (!p) return;
 
-  let data;
-  if (profileId === state.profileId) {
-    data = {
-      maxes: state.maxes,
-      rounding: state.rounding,
-      customExercises: state.customExercises,
-      e1rms: state.e1rms,
-      logs: state.logs,
-      plateSettings: state.plateSettings,
-      trackedLifts: state.trackedLifts,
-      trackSbd: state.trackSbd,
-      weekTitles: state.weekTitles
-    };
-  } else {
-    const remote = await window.Firebase.loadProfileData(state.user.uid, profileId);
-    if (!remote) {
+  let result;
+  let transfer;
+  let certain;
+  try {
+    const { uid } = state.user;
+    transfer = await import('./transfer.js');
+    flushPendingSave(); // so the file has the latest edit
+    const [saved, account] = await Promise.all([window.Firebase.loadProfileData(uid, profileId), window.Firebase.loadLibrary(uid)]);
+    if (!saved) {
       showToast('Could not load that profile');
       return;
     }
-    data = {
-      maxes: remote.maxes,
-      rounding: remote.rounding,
-      customExercises: remote.customExercises,
-      e1rms: remote.e1rms || {},
-      logs: remote.logs,
-      plateSettings: remote.plateSettings,
-      trackedLifts: remote.trackedLifts,
-      trackSbd: remote.trackSbd,
-      weekTitles: remote.weekTitles
-    };
+    ({ certain } = account);
+    result = transfer.buildExport({ ...defaultProfileData(), ...saved }, p.name, account, PROGRAM, new Date().toISOString());
+  } catch (e) {
+    console.error('Export failed', e);
+    alert('Export failed, so no file was made. Please try again.');
+    return;
   }
+  // Deleted, or not on this device yet. Never a file that only looks complete.
+  if (result.missing.length && !confirm(missingText(result.missing, certain))) return;
 
-  const exportObj = {
-    schemaVersion: 1,
-    exportedAt: new Date().toISOString(),
-    name: p.name,
-    ...data
-  };
-
-  const json = JSON.stringify(exportObj, null, 2);
+  const json = JSON.stringify(result.file, null, 2);
   const safeName = p.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'profile';
   const filename = `anvil-${safeName}-${new Date().toISOString().slice(0, 10)}.json`;
+
+  const { schemes, machines } = result.file.library;
+  const included = transfer.countText({ schemes: schemes.length, machines: machines.length });
+  const message = `Profile exported${included ? `, with ${included}` : ''}`;
 
   if (IS_NATIVE) {
     // Browser-style downloads don't work in the Android app: write the file to the app's cache and open the
@@ -2837,6 +2824,7 @@ async function exportProfileHandler(profileId) {
       const { Filesystem, Share } = nativePlugins();
       const { uri } = await Filesystem.writeFile({ path: filename, data: json, directory: 'CACHE', encoding: 'utf8' });
       await Share.share({ title: filename, files: [uri], dialogTitle: 'Export profile' });
+      showToast(message);
     } catch (e) {
       // Closing the share sheet without choosing a target also lands here; that isn't an error worth showing.
       if (!/cancel/i.test(e?.message || '')) alert('Export failed: ' + (e?.message || e));
@@ -2855,7 +2843,18 @@ async function exportProfileHandler(profileId) {
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 
-  showToast('Profile exported');
+  showToast(message);
+}
+
+// missing: see lost() in transfer.js. certain: false if they may only not be on this device.
+function missingText(missing, certain) {
+  const names = missing.map(({ exercise, kind }) => `• ${exercise}: its ${kind === 'progression' ? 'saved progression' : kind}`).join('\n');
+  if (!certain) return `Anvil can't reach your account right now, and these aren't on this device:\n\n${names}\n\nTo include them, cancel, connect to the internet and export again. Export without them?`;
+  const effects = [
+    missing.some((m) => m.kind === 'progression') && "Without it, an exercise uses the progression Anvil makes from this profile's workouts. It does that already, and will after an import.",
+    missing.some((m) => m.kind === 'machine') && 'Logged sets on a deleted machine are kept.'
+  ].filter(Boolean).join(' ');
+  return `These have been deleted, so they can't be in the file:\n\n${names}\n\n${effects} Everything else is included.\n\nExport?`;
 }
 
 function importProfileHandler() {
@@ -2916,13 +2915,58 @@ async function importParsedProfile(parsed) {
     name = `${name} (${n})`;
   }
 
+  let transfer;
+  let plan;
   try {
-    await window.Firebase.createProfile(state.user.uid, name, seed);
-    await refreshProfilesAndToast(`Imported as "${name}"`);
+    const { uid } = state.user;
+    transfer = await import('./transfer.js');
+    if (transfer.isFromNewerApp(parsed)) {
+      alert('That file was made by a newer version of Anvil. Update this one first, then import it.');
+      return;
+    }
+    // Files from before 1.8.1 have nothing for the library, so they don't need to know what's in it.
+    const account = parsed.library ? await window.Firebase.loadLibrary(uid) : { schemes: [], machines: [], exercises: {}, colors: {}, certain: true };
+    if (state.user?.uid !== uid) return;
+    plan = transfer.planImport(parsed, account, PROGRAM, () => crypto.randomUUID());
   } catch (err) {
     console.error('Import failed', err);
-    alert('Import failed. Please try again.');
+    alert('Import failed, and nothing was changed. Please try again.');
+    return;
   }
+
+  const save = async () => {
+    try {
+      await window.Firebase.importProfile(state.user.uid, name, { ...seed, ...plan.profile }, plan.library);
+      await refreshProfilesAndToast(`Imported as "${name}"`);
+    } catch (err) {
+      console.error('Import failed', err);
+      alert('Import failed. Please try again.');
+    }
+  };
+  if (!parsed.library) return save();
+  beginInfoModal({ mode: 'import' }, 'Import profile?');
+  document.getElementById('modal-body').innerHTML = importPreviewHtml(name, plan.report, transfer.countText);
+  document.getElementById('confirm-import').onclick = () => { closeModal(); save(); };
+  openModalOverlay();
+}
+
+function importPreviewHtml(name, { added, same, copied, broken, left }, countText) {
+  const part = (title, { schemes, machines }, note = '') => {
+    if (!schemes.length && !machines.length) return '';
+    const items = [...schemes.map((s) => [s, 'Progression']), ...machines.map((m) => [m || 'Machine without a name', 'Machine'])];
+    return `<h2>${title}: ${countText({ schemes: schemes.length, machines: machines.length })}</h2>${note && `<p class="note">${note}</p>`}
+      <ul>${items.map(([item, kind]) => `<li>${escapeHtml(item)} <span class="note">${kind}</span></li>`).join('')}</ul>`;
+  };
+  return `<p>Adds a new profile, <strong>${escapeHtml(name)}</strong>. Nothing you already have is changed.</p>
+    <div class="import-preview">
+      ${part('New', added)}
+      ${part('Added as a copy', copied, "Yours has changed since this file was made. Yours stays as it is, and the new profile uses the file's version.")}
+      ${part('Already in your account', same)}
+      ${broken.length ? `<h2>Not in the file</h2><p class="note">Deleted before the file was made, or left out of it. These exercises use the progression Anvil makes from the profile's workouts, and their logged sets are kept.</p>
+        <ul>${broken.map(({ exercise, kind }) => `<li>${escapeHtml(exercise)} <span class="note">${kind === 'machine' ? 'Machine' : 'Progression'}</span></li>`).join('')}</ul>` : ''}
+      ${left ? "<p class=\"note\">Anvil can't reach your account right now, so left/right choices and notes for exercises aren't imported. Connect to the internet first to include them.</p>" : ''}
+    </div>
+    <button id="confirm-import" class="btn btn-primary btn-block mt-4">Import</button>`;
 }
 
 async function resetProfileHandler(profileId) {
@@ -3852,7 +3896,7 @@ async function showProgressionInForm(editing) {
     if (!found) return;
     Object.assign(editing, { workouts, schemes, progression: found });
     const groups = [['Armwrestling', 'armwrestling'], ['Other', 'accessory'], ['TSA originals', 'original']];
-    const option = (s) => `<option value="${escapeHtml(s.id)}" ${s.id === found.scheme.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`;
+    const option = (s) => `<option value="${escapeHtml(s.id)}" ${s.id === found.scheme.id ? 'selected' : ''}>${escapeHtml(workouts.nameInList(s, schemes))}</option>`;
     document.getElementById('edit-progression').innerHTML = `
       <div class="form-group">
         <label for="edit-scheme">Progression${found.locked ? ' (locked)' : ''}</label>
