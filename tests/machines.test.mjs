@@ -87,9 +87,20 @@ test('an extra plate goes on the stack, through the curve', () => {
   assert.equal(realWeight(plated(), 40, 1.25).kg, realWeight(plated(), 41.25).kg);
   assert.equal(realWeight(plated({ fixed: [{ setting: 40, real: 30 }] }), 40, 1.25).kg, 30.8); // the correction stays, 0.8 more
   assert.equal(realWeight({ ...plated(), kind: 'direct' }, 40, 1.25).kg, 41.25);
-  // A target uses one only when that comes clearly closer.
-  assert.deepEqual(settingFor(plated(), 29.5), { setting: 40, plate: 1.25, kg: 29.4, estimate: false, limit: null });
-  assert.equal(settingFor(plated(), 28.5).plate, undefined);
-  assert.deepEqual([settingFor(plated(), 60).setting, settingFor(plated(), 60).plate, settingFor(plated(), 60).limit], [47.5, 2.5, 'heaviest']);
-  assert.equal(settingFor(stack({ plates: undefined }), 29.5).plate, undefined);
+  // A target uses plates only when they come clearly closer.
+  assert.deepEqual(settingFor(plated(), 29.5), { setting: 40, plates: [1.25], kg: 29.4, estimate: false, limit: null });
+  assert.equal(settingFor(plated(), 28.5).plates, undefined);
+  assert.deepEqual([settingFor(plated(), 60).setting, settingFor(plated(), 60).plates, settingFor(plated(), 60).limit], [47.5, [1.25, 2.5], 'heaviest']); // the 0.25 brings it less than 0.25 closer
+  assert.equal(settingFor(stack({ plates: undefined }), 29.5).plates, undefined);
+});
+
+test('plates are combined when one is not enough, and only the machine\'s own', () => {
+  const plated = (plates) => stack({ plates });
+  assert.deepEqual(settingFor(plated([0.25, 1.25, 2.5]), 28.1), { setting: 36.25, plates: [0.25, 2.5], kg: 28, estimate: false, limit: null });
+  assert.equal(settingFor(plated([2.5]), 28.1).plates, undefined); // without the 0.25, a plate doesn't help enough
+  assert.ok([20, 25, 28.5, 31, 33].every((kg) => (settingFor(plated([0.5, 1.25]), kg).plates ?? []).every((p) => [0.5, 1.25].includes(p))));
+  // The same total with fewer plates: 3.75 rather than 1.25 + 2.5
+  const three = plated([1.25, 2.5, 3.75]);
+  const sets = Array.from({ length: 200 }, (_, i) => settingFor(three, 15 + i / 10).plates ?? []);
+  assert.ok(sets.some((p) => p.includes(3.75)) && sets.every((p) => p.join() !== '1.25,2.5'));
 });
