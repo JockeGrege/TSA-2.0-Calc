@@ -119,37 +119,55 @@ function onCurve(coefficients, [low, high], setting) {
 // What a setting really weighs: { kg, estimate, corrected }, or null if the machine isn't measured yet. estimate: it's outside
 // the readings. plate: what's added on the stack.
 export function realWeight(machine, setting, plate = 0) {
+  return weigher(machine)(setting, plate);
+}
+
+// realWeight for one machine, with its curve worked out once: for many weights on it.
+function weigher(machine) {
+  if (machine.kind === 'direct') return (setting, plate = 0) => ({ kg: Math.round((setting + plate) * 1000) / 1000, estimate: false, corrected: false });
+  const coefficients = coefficientsOf(machine);
+  const range = coefficients && measuredRange(machine);
+  return (setting, plate = 0) => weighOn(machine, coefficients, range, setting, plate);
+}
+
+function weighOn(machine, coefficients, range, setting, plate) {
   const total = setting + plate;
-  if (machine.kind === 'direct') return { kg: Math.round(total * 1000) / 1000, estimate: false, corrected: false };
   const own = machine.fixed.find((f) => f.setting === setting);
   if (own && !plate) return { kg: own.real, estimate: false, corrected: true };
-  const coefficients = coefficientsOf(machine);
   if (!coefficients) return null;
-  const range = measuredRange(machine);
   const weigh = (s) => onCurve(coefficients, range, s);
   // On a corrected weight, a plate adds what it adds on the curve.
   const kg = own ? own.real + weigh(total) - weigh(setting) : weigh(total);
   return { kg: Math.max(0, tenth(kg)), estimate: total < range[0] || total > range[1], corrected: !!own };
 }
 
-// The setting closest to a real weight: { setting, plate, kg, estimate, limit }, or null. plate: one to add, if that comes clearly
-// closer. limit: 'heaviest' or 'lightest' if the machine
-// doesn't go as far as that weight.
+// The setting closest to a real weight: { setting, plates, kg, estimate, limit }, or null. plates: the machine's own plates to add,
+// each at most once, if they come clearly closer: every plate more has to bring it WORTH_A_PLATE closer. limit: 'heaviest' or
+// 'lightest' if the machine doesn't go as far as that weight.
 export function settingFor(machine, real) {
   if (machine.kind === 'direct' && !machine.settings.length) return { setting: real, kg: real, estimate: false, limit: null };
-  const withPlate = (plate) => machine.settings.map((setting) => ({ setting, plate, ...realWeight(machine, setting, plate) })).filter((o) => o.kg != null);
-  const bare = withPlate(0);
+  const weigh = weigher(machine);
+  const withPlates = (plates) => machine.settings.map((setting) => ({ setting, plates, ...weigh(setting, plates.reduce((a, b) => a + b, 0)) })).filter((o) => o.kg != null);
+  const bare = withPlates([]);
   if (!bare.length) return null;
   const off = (o) => Math.abs(o.kg - real);
   const closest = (list) => list.reduce((best, o) => (off(o) < off(best) ? o : best));
-  const plated = (machine.plates ?? []).flatMap(withPlate);
-  const options = [...bare, ...plated];
-  const plain = closest(bare);
-  const best = closest(options);
-  const { setting, plate, kg, estimate } = off(plain) - off(best) >= WORTH_A_PLATE - 1e-9 ? best : plain;
+  // Every combination of the plates, as [[], [0.5], [1.25], [0.5, 1.25], ...], smallest plates first.
+  const sizes = [...new Set((machine.plates ?? []).map(Number))].sort((a, b) => a - b);
+  // Of combinations that add up to the same, the one with the fewest plates.
+  const all = sizes.reduce((list, kg) => [...list, ...list.map((c) => [...c, kg])], [[]]);
+  const sum = (c) => Math.round(c.reduce((a, b) => a + b, 0) * 1000);
+  const combos = [...new Map(all.sort((a, b) => a.length - b.length).map((c) => [sum(c), c]).reverse()).values()];
+  const byCount = sizes.map((_, n) => combos.filter((c) => c.length === n + 1).flatMap(withPlates));
+  const options = [bare, ...byCount].flat();
+  const best = byCount.reduce((chosen, list) => {
+    const better = list.length && closest(list);
+    return better && off(chosen) - off(better) >= WORTH_A_PLATE - 1e-9 ? better : chosen;
+  }, closest(bare));
+  const { setting, plates, kg, estimate } = best;
   const weights = options.map((o) => o.kg);
   const limit = real > Math.max(...weights) ? 'heaviest' : real < Math.min(...weights) ? 'lightest' : null;
-  return { setting, ...(plate ? { plate } : {}), kg, estimate, limit };
+  return { setting, ...(plates.length ? { plates } : {}), kg, estimate, limit };
 }
 
 // How far the curve is from each reading, in the order of machine.readings. null for a half-filled one.

@@ -4,7 +4,7 @@
  */
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '1.9.1';
 // True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
 const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const HEADER_BRAND = '<span class="header-brand" role="img" aria-label="Anvil"></span>';
@@ -2017,7 +2017,7 @@ function machineWeightHtml(machine, real) {
   const found = machineMath?.settingFor(machine, real);
   if (!found) return null;
   const inReal = machine.kind === 'direct' ? '' : ` (${found.estimate ? '~' : ''}${found.kg} kg real)`;
-  return `<strong>${found.setting}${found.plate ? ` + ${found.plate}` : ''}</strong> kg${inReal}${found.limit ? `, its ${found.limit}. Target ${escapeHtml(real)} kg real` : ''}`;
+  return `<strong>${[found.setting, ...(found.plates ?? [])].join(' + ')}</strong> kg${inReal}${found.limit ? `, its ${found.limit}. Target ${escapeHtml(real)} kg real` : ''}`;
 }
 
 function chooseMachine(name, id) {
@@ -2025,6 +2025,7 @@ function chooseMachine(name, id) {
   if ((state.machines[key] ?? null) === id) return;
   const { [key]: _, ...others } = state.machines;
   state.machines = id ? { ...others, [key]: id } : others;
+  moveOpenSets(key);
   window.Firebase.saveProfileData(state.user.uid, state.profileId, { machines: state.machines }, { waitForServer: false });
 }
 
@@ -3266,8 +3267,10 @@ function saveLog(week, dayIdx, exIdx, field, value, set = 0) {
   const exercises = getExercises(week, dayIdx);
   let entry = { ...entryAt(key, set) };
   if (field === 'weightUsed') {
-    const { machine: _, realKg: __, plates, ...others } = entry;
-    entry = { ...others, ...weightOnMachine(exercises[exIdx], sanitized, plates) };
+    const { machine, realKg: __, plates, ...others } = entry;
+    // Plates belong to the machine they were put on.
+    const same = (machine ?? null) === machineIdOf(exercises[exIdx]);
+    entry = { ...others, ...weightOnMachine(exercises[exIdx], sanitized, same ? plates : []) };
   } else {
     entry[field] = sanitized;
   }
@@ -3359,9 +3362,13 @@ function greyFor(week, dayIdx, exIdx, set) {
   const weight = machine ? found?.setting : real;
   const sets = loggedSets(getLogKey(week, dayIdx, exIdx));
   const grey = greySet(sets, set, {
-    weightUsed: weight == null ? '' : String(weight), plates: found?.plate ? [found.plate] : undefined,
+    weightUsed: weight == null ? '' : String(weight), plates: found?.plates,
     repsDone: plan.reps, right: plan.reps, hold: last ? last.holds[set] ?? last.holds.at(-1) ?? '' : plan.hold, rpe: ex.type === 'rpe' && ex.rpe != null ? String(ex.rpe) : ''
   });
+  // The weight in grey comes from the last set before with one. Lifted on another machine, it's shown in this one's numbers.
+  const from = sets.slice(0, set).findLast((s) => s.weightUsed);
+  const now = from?.machine && from.machine !== machineIdOf(ex) ? weightNow(ex, from) : null;
+  if (now) Object.assign(grey, now);
   if (plan.total) {
     grey.repsDone = grey.right = shareOfTotal(plan.total, sets, rowCount(week, dayIdx, exIdx), set);
   }
@@ -3784,8 +3791,36 @@ const plateSum = (plates) => plates.reduce((sum, kg) => sum + Number(kg), 0);
 const realOnMachine = (machine, log) => machineMath.realWeight(machine, Number(log.weightUsed), plateSum(platesOf(log)));
 const withPlates = (log) => escapeHtml([log.weightUsed, ...platesOf(log)].join(' + '));
 
+const machineIdOf = (ex) => (ex.lift ? null : state.machines[exerciseName(ex.name)] ?? null);
+
+// The same real weight in the numbers of the exercise's machine now, as { weightUsed, plates }. null if it can't be worked out.
+function weightNow(ex, log) {
+  const real = loggedRealKg(log);
+  const machine = machineOf(ex);
+  if (real == null || (machineIdOf(ex) && !machine) || (machine && !machineMath)) return null; // the machines aren't loaded yet
+  const found = machine ? machineMath.settingFor(machine, Number(real)) : { setting: real };
+  return found && { weightUsed: String(found.setting), plates: found.plates ?? [] };
+}
+
+// After the exercise's machine changed: a set that isn't done gets the same real weight on the new one. Done sets stay as they
+// were lifted.
+function moveOpenSets(exercise) {
+  Object.keys(state.logs).forEach((key) => {
+    const [week, dayIdx, exIdx] = key.split('-').map(Number);
+    const ex = getExercises(week, dayIdx)?.[exIdx];
+    if (!ex || exerciseName(ex.name) !== exercise) return;
+    loggedSets(key).forEach((s, set) => {
+      if (s.done || !s.machine || s.machine === machineIdOf(ex)) return; // without one, the person says what the number was
+      const now = weightNow(ex, s);
+      if (!now) return;
+      const { machine: _, realKg: __, plates: ___, ...others } = s;
+      putEntry(key, set, { ...others, ...weightOnMachine(ex, now.weightUsed, now.plates) });
+    });
+  });
+}
+
 function weightOnMachine(ex, weightUsed, plates = []) {
-  const id = ex.lift ? null : state.machines[exerciseName(ex.name)];
+  const id = machineIdOf(ex);
   const machine = machineById(id);
   if (!weightUsed || !id || (state.machineList && !machine)) return { weightUsed };
   const log = { weightUsed, machine: id, ...(plates.length ? { plates } : {}) };

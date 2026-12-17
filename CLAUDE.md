@@ -2,7 +2,7 @@
 
 Mobile-first tracker for the TSA Intermediate 2.0 program. See `README.md` for features and setup.
 
-**Status:** last release 1.9.0 (2026-12-14, tag `v1.9.0`): earned weight, adjusting the coming weeks to a lift, hold time, repeating a week, adding an exercise with a progression. Before it 1.8.1: a profile's file is a complete backup. Phase 6 is done; next is phase 7, not planned yet. The full feature is split over phases 4-8; spec in `docs/phase4-spec.md`, split and notes for later phases in `docs/phase4-plan.md`.
+**Status:** last release 1.9.1 (2026-12-17): changing an exercise's machine moves sets that aren't done to it, and suggested weights combine a machine's extra plates. Before it 1.9.0 (2026-12-14, tag `v1.9.0`): earned weight, adjusting the coming weeks to a lift, hold time, repeating a week, adding an exercise with a progression. Phase 6 is done; next is phase 7, not planned yet. The full feature is split over phases 4-8; spec in `docs/phase4-spec.md`, split and notes for later phases in `docs/phase4-plan.md`.
 
 **Way of working:** the phased-delivery skill; plans in `docs/phaseN-plan.md`, releases in `docs/release.md`. One phase = one branch (`phaseN/<name>`) = one version.
 

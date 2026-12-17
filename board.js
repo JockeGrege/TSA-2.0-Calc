@@ -448,7 +448,7 @@ function saveMachine(exerciseId, id) {
 function onMachine(exerciseId, kg) {
   const machine = exerciseId && Number(kg) > 0 && machineOf(exerciseId);
   const found = machine && (machine.kind === 'measured' || machine.settings.length) && app.settingFor(machine, Number(kg));
-  return found ? `Set ${found.setting}${found.plate ? ` + ${found.plate}` : ''}` : '';
+  return found ? `Set ${[found.setting, ...(found.plates ?? [])].join(' + ')}` : '';
 }
 
 const placeOf = (exerciseId, key) => Object.entries(graph.workouts.places).find(([, p]) => p.exerciseId === exerciseId && p.key === key)?.[0];
