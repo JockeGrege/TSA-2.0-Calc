@@ -16,10 +16,16 @@ const METHOD_HELP = {
 };
 const ADDS_WEIGHT = ['double', 'time', 'rpe', 'custom'];
 const KIND_NAMES = { top: 'Top set', backoff: 'Back-off sets', work: 'Sets', test: 'Max test' };
+// A set's fields, in order: the table's head, or on a phone above each field.
+const LABELS = { sets: 'Sets', reps: 'Reps', hold: 'Hold, s', rpe: 'RPE', percent: '% of 1RM', percentOfTop: '% of top set', targetKg: 'Target, real kg' };
 const SAVE_DELAY_MS = 500;
 const UNDO_STEPS = 50;
 
+// A small screen, also a phone on its side. The board (board.js) uses it too.
+export const phone = globalThis.matchMedia?.('(max-width: 899px), (max-height: 500px)') ?? { matches: false };
+
 let page = null;
+let listOnly = false;  // on a phone: the list was opened by itself, so there's no editor to go back to
 let scheme = null;     // the working copy
 let handlers = null;
 let readOnly = false;  // an original
@@ -38,7 +44,7 @@ export function openEditor(original, options, actions) {
   scheme = structuredClone(original);
   undo = [];
   if (!page) build();
-  page.classList.remove('hidden');
+  page.classList.remove('hidden', 'is-listing');
   draw();
   page.querySelector('.scheme-body').scrollTop = 0;
   page.querySelector('.scheme-list [aria-current]')?.scrollIntoView({ block: 'nearest' });
@@ -51,6 +57,19 @@ function leaveField() {
 
 export function selectName() {
   page.querySelector('.scheme-name').select();
+}
+
+// On a phone the list of progressions is a page of its own, instead of beside the editor.
+export function showList(only = true) {
+  listOnly = only;
+  page.classList.add('is-listing');
+}
+
+// Back to the editor. Returns false if that isn't where the person came from.
+export function closeList() {
+  if (!phone.matches || listOnly || !page?.classList.contains('is-listing')) return false;
+  page.classList.remove('is-listing');
+  return true;
 }
 
 export function closeEditor() {
@@ -122,6 +141,9 @@ function draw() {
     <header class="board-bar">
       <button class="btn-icon" data-do="back" aria-label="Back to the board" title="Back to the board"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button>
       <input class="scheme-name" data-set="name" aria-label="Name" title="Name" placeholder="Name" value="${esc(scheme.name)}" maxlength="80" ${locked ? 'disabled' : ''} />
+      <h1 class="scheme-title">Progressions</h1>
+      <button class="btn-icon scheme-all" data-do="list" aria-label="All progressions" title="All progressions"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg></button>
+      <button class="btn-icon board-more" data-more aria-label="More" aria-expanded="false"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
       <div class="board-tools">
         ${readOnly ? `<button class="btn btn-secondary" data-do="workouts">Update workouts</button><button class="btn btn-primary" data-do="copy">Copy and edit</button>` : `
         <button class="btn btn-primary" data-do="workouts">Update workouts</button>
@@ -243,7 +265,7 @@ function sessionHtml(s, wi, si, count) {
     <div class="scheme-session" data-session-index="${si}">
       ${count > 1 ? `<div class="scheme-day"><h3>Training day ${si + 1}</h3><button class="link-btn" data-do="remove-day">Remove day</button></div>` : ''}
       <table>
-        <thead><tr><th>Type</th><th>Sets</th><th>Reps</th><th>Hold, s</th><th>RPE</th><th>% of 1RM</th><th>% of top set</th><th>Target, real kg</th><th></th></tr></thead>
+        <thead><tr><th>Type</th>${Object.values(LABELS).map((label) => `<th>${label}</th>`).join('')}<th></th></tr></thead>
         <tbody>${s.groups.map((g, gi) => groupHtml(g, `Week ${scheme.weeks[wi].week}`, gi, s.groups)).join('')}</tbody>
       </table>
       <div class="scheme-add">
@@ -257,7 +279,7 @@ function sessionHtml(s, wi, si, count) {
 
 function groupHtml(g, where, gi, groups) {
   const field = (name, value, label, mode = 'decimal', placeholder = '') =>
-    `<td><input data-field="${name}" inputmode="${mode}" value="${esc(value)}" placeholder="${esc(placeholder)}" aria-label="${where}, ${label}" autocomplete="off" /></td>`;
+    `<td data-label="${LABELS[name]}"><input data-field="${name}" inputmode="${mode}" value="${esc(value)}" placeholder="${esc(placeholder)}" aria-label="${where}, ${label}" autocomplete="off" /></td>`;
   return `
     <tr data-group-index="${gi}" class="scheme-group-${g.kind}">
       <td><select data-field="kind" aria-label="${where}, type">${Object.entries(KIND_NAMES).map(([id, name]) => `<option value="${id}" ${g.kind === id ? 'selected' : ''}>${name}</option>`).join('')}</select></td>
@@ -319,9 +341,10 @@ function onClick(e) {
   const wi = indexOf(button, 'week');
   const si = indexOf(button, 'session');
   const redraw = (edit) => { change(edit); draw(); };
-  if (action === 'back') handlers.onBack();
+  if (action === 'back') { if (!closeList()) handlers.onBack(); }
+  else if (action === 'list') { leaveField(); showList(false); }
   else if (action === 'go') page.querySelector(`#scheme-week-${button.dataset.week}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  else if (action === 'select') { leaveField(); handlers.onSelect(button.dataset.id); }
+  else if (action === 'select') { leaveField(); page.classList.remove('is-listing'); handlers.onSelect(button.dataset.id); }
   else if (action === 'new') { leaveField(); save(); handlers.onNew(); }
   else if (action === 'copy') { save(); handlers.onCopy(structuredClone(scheme)); }
   else if (action === 'workouts') { leaveField(); save(); handlers.onWorkouts(); }

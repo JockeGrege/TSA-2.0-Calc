@@ -2,7 +2,7 @@
 
 Mobile-first tracker for the TSA Intermediate 2.0 program. See `README.md` for features and setup.
 
-**Status:** last release 1.9.1 (2026-12-17): changing an exercise's machine moves sets that aren't done to it, and suggested weights combine a machine's extra plates. Before it 1.9.0 (2026-12-14, tag `v1.9.0`): earned weight, adjusting the coming weeks to a lift, hold time, repeating a week, adding an exercise with a progression. Phase 6 is done; next is phase 7, not planned yet. The full feature is split over phases 4-8; spec in `docs/phase4-spec.md`, split and notes for later phases in `docs/phase4-plan.md`.
+**Status:** last release 1.10.0 (2026-12-24): the whole board on a phone, in the browser and in the Android app. Before it 1.9.1 (2026-12-17): sets follow a new machine, and extra plates combine. Phase 7 is done; next is phase 8, not planned yet. The full feature is split over phases 4-8; spec in `docs/phase4-spec.md`, split and notes for later phases in `docs/phase4-plan.md`.
 
 **Way of working:** the phased-delivery skill; plans in `docs/phaseN-plan.md`, releases in `docs/release.md`. One phase = one branch (`phaseN/<name>`) = one version.
 
@@ -10,13 +10,13 @@ Mobile-first tracker for the TSA Intermediate 2.0 program. See `README.md` for f
 - Vanilla JS, no framework, no bundler. GitHub Pages serves the repo root from `main`, so **merging to `main` is a production deploy**.
 - `scripts/build-www.mjs` builds `www/` for the Android app (Capacitor, `com.anvilstrength.app`).
 - Checks: `npm test` (app), `npm run test:rules` (Firestore rules), `npm run dev` (test copy with emulators on port 8090).
-- `app.js`: global `state`, `render()` builds HTML strings. `firebase-init.js`: all Firebase access, exposed as `window.Firebase`. `sets.js`: the rules for logged sets (plain script, loaded before `app.js`). `library.js`: exercises, progression schemes and links worked out from a program (pure functions). `workouts.js`: carries progressions over to a profile's workouts and back (pure functions), used by the board and the exercise form. `earned.js`: when an exercise has earned more weight or its RPE asks for another one, and which weeks get it (pure functions). `machines.js`: what a machine's number is in real weight (pure functions). `machine-editor.js`: the Machines pages, loaded when opened, also in the app. `transfer.js`: what an exported profile's file holds (pure functions). `PictureConverterPlugin.java` (Android): HEIC photos to JPEG. `board.js` + `scheme-editor.js` + `board.css`: the board and its progression editor, loaded when opened.
+- `app.js`: global `state`, `render()` builds HTML strings. `firebase-init.js`: all Firebase access, exposed as `window.Firebase`. `sets.js`: the rules for logged sets (plain script, loaded before `app.js`). `library.js`: exercises, progression schemes and links worked out from a program (pure functions). `workouts.js`: carries progressions over to a profile's workouts and back (pure functions), used by the board and the exercise form. `earned.js`: when an exercise has earned more weight or its RPE asks for another one, and which weeks get it (pure functions). `machines.js`: what a machine's number is in real weight (pure functions). `machine-editor.js`: the Machines pages, loaded when opened, also in the app. `transfer.js`: what an exported profile's file holds (pure functions). `PictureConverterPlugin.java` (Android): HEIC photos to JPEG. `board.js` + `scheme-editor.js` + `board.css`: the board and its progression editor, loaded when opened, also in the app. On a small screen (`phone` in `scheme-editor.js`, the same query in `board.css`) the buttons are a menu and the details a sheet; a new mouse action on the board needs a touch one too (`wireCanvas()`).
 
 ## Hard rules
 - The repo is public and `docs/` is gitignored on purpose. Never commit anything from `docs/`, and don't describe unreleased security problems in commits, branches, PRs or this file.
 - Never commit or print the signing keystore, its passwords, or `google-services.json`.
 - A release bumps `APP_VERSION` (`app.js`), `version` (`package.json` and `package-lock.json`) and `CACHE_VERSION` (`sw.js`) together.
-- A new file the web app loads must be added to `APP_SHELL` (`sw.js`) and `WEB_FILES` (`scripts/build-www.mjs`). Exception: the board is website only, so its files aren't in `WEB_FILES`.
+- A new file the web app loads must be added to `APP_SHELL` (`sw.js`) and `WEB_FILES` (`scripts/build-www.mjs`); `npm test` checks the second.
 - The Firebase SDK version appears in `firebase-init.js`, `sw.js` and `scripts/build-www.mjs`; change all three together.
 - Never make startup or a user action wait for the network (see "Offline app shell" in the README).
 - Run `npm test` before every commit that touches `app.js`. Values from a profile go through `escapeHtml()` in HTML, and new profile fields are loaded in `applyProfileData()`.

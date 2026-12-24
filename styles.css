@@ -1557,9 +1557,6 @@ input.rpe-red {
   }
 }
 
-/* The button that opens the board (board.js), which needs a wide screen. */
-@media (max-width: 899px) { .board-entry { display: none; } }
-
 /* What an update changes in the workouts: on the board and in the exercise form. */
 .workout-changes + p { margin-top: 14px; }
 .workout-changes h2 { margin: 24px 0 0; font-size: 1rem; }

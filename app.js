@@ -4,7 +4,7 @@
  */
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
-const APP_VERSION = '1.9.1';
+const APP_VERSION = '1.10.0';
 // True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
 const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const HEADER_BRAND = '<span class="header-brand" role="img" aria-label="Anvil"></span>';
@@ -1547,7 +1547,7 @@ function renderProfiles() {
     <button class="btn btn-secondary btn-block mt-2" onclick="openManageBlueprintsModal()">Manage Blueprints</button>
     <button class="btn btn-secondary btn-block mt-2" onclick="navigateTo('machines')">Machines</button>
     <button class="btn btn-secondary btn-block mt-2" onclick="importProfileHandler()">Import Profile from File</button>
-    ${IS_NATIVE ? '' : '<button class="btn btn-secondary btn-block mt-2 board-entry" onclick="goBoard()">Open Board</button>'}
+    <button class="btn btn-secondary btn-block mt-2" onclick="goBoard()">Open Board</button>
     ${themeSection}
     <button class="btn btn-secondary btn-block mt-4" onclick="signOutHandler()">Sign Out</button>
   `;
@@ -1871,6 +1871,7 @@ if (IS_NATIVE) {
     if (isPictureOpen()) closePicture();
     else if (isNoteFullScreen()) toggleNoteFullScreen();
     else if (!document.getElementById('modal-overlay').classList.contains('hidden')) closeModal();
+    else if (boardOpen && board.back()) { /* it closed something on the board */ }
     else if (state.view !== 'home' && state.view !== 'auth') goBack();
     else NativeApp.minimizeApp();
   });
@@ -1882,6 +1883,8 @@ window.addEventListener('popstate', () => {
   if (isNoteFullScreen()) { setNoteFullScreen(false); return; }
   if (!document.getElementById('modal-overlay').classList.contains('hidden')) {
     performCloseModal();
+  } else if (boardOpen && board.back()) {
+    pushHistoryEntry(); // still on the board: this entry was the board's own
   } else {
     performGoBack();
   }
@@ -2186,7 +2189,7 @@ function askToDeleteMachine(name, yes) {
   openModalOverlay();
 }
 
-// The board (exercises and their progression schemes) is website only and loaded when it's first opened.
+// The board (exercises and their progression schemes) is loaded when it's first opened.
 let board = null;
 let boardOpen = false;
 let boardExercise = null; // the exercise it opens on, if any
@@ -4291,7 +4294,7 @@ async function showProgressionInForm(editing) {
         <select id="edit-scheme" ${found.locked ? 'disabled' : ''}>${schemeOptions(workouts, found.resolved, schemes, found.scheme.id)}</select>
         ${found.locked ? '<p class="note">To follow another progression, connect the exercise on the board.</p>' : ''}
       </div>
-      ${IS_NATIVE ? '' : '<button class="btn btn-secondary btn-block board-entry" onclick="openOnBoard()">Open on the board</button>'}`;
+      <button class="btn btn-secondary btn-block board-entry" onclick="openOnBoard()">Open on the board</button>`;
     const target = document.getElementById('edit-target');
     if (!target.value && found.group.targetKg != null) target.value = found.group.targetKg;
     showMachineWeight();
