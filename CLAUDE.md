@@ -2,7 +2,7 @@
 
 Mobile-first tracker for the TSA Intermediate 2.0 program. See `README.md` for features and setup.
 
-**Status:** last release 1.10.1 (2026-12-24): suggestions from all sets, a smallest jump per exercise, and the RPE calculator over the exercise form. Before it 1.10.0 (2026-12-24): the whole board on a phone, in the browser and in the Android app. Phase 7 is done; next is phase 8, not planned yet. The full feature is split over phases 4-8; spec in `docs/phase4-spec.md`, split and notes for later phases in `docs/phase4-plan.md`.
+**Status:** last release 1.10.2 (2026-12-24): the exercise form's title bar and buttons stay clear while it scrolls. Before it 1.10.1 (2026-12-24): suggestions from all sets, a smallest jump per exercise, and the RPE calculator over the exercise form. Phase 7 is done; next is phase 8, not planned yet. The full feature is split over phases 4-8; spec in `docs/phase4-spec.md`, split and notes for later phases in `docs/phase4-plan.md`.
 
 **Way of working:** the phased-delivery skill; plans in `docs/phaseN-plan.md`, releases in `docs/release.md`. One phase = one branch (`phaseN/<name>`) = one version.
 
