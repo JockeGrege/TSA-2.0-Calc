@@ -226,11 +226,11 @@ const range = (values) => {
 // What a set's weight comes to, in grey where no target is filled in: a back-off's share of the top set, or else from the e1RM.
 function weightHint(g, groups) {
   const top = groups.find((x) => x.kind === 'top');
-  const fromE1rm = (set, e1rm) => handlers.weightFromE1rm(e1rm, { percent: set.percent, reps: set.reps?.min, rpe: set.rpe });
-  const e1rms = knownE1rms();
-  return range((e1rms.length ? e1rms : [null]).map((e1rm) => {
-    const topKg = g.kind === 'backoff' && g.percentOfTop && top ? top.targetKg ?? fromE1rm(top, e1rm) : null;
-    return topKg ? Math.round(topKg * g.percentOfTop * 2) / 2 : fromE1rm(g, e1rm);
+  const known = handlers.e1rms().filter((e) => e.kg && !e.fromMaxes);
+  return range((known.length ? known : [{ kg: null, rounding: handlers.standardJump }]).map(({ kg: e1rm, rounding }) => {
+    const fromE1rm = (set) => handlers.weightFromE1rm(e1rm, { percent: set.percent, reps: set.reps?.min, rpe: set.rpe }, rounding);
+    const topKg = g.kind === 'backoff' && g.percentOfTop && top ? top.targetKg ?? fromE1rm(top) : null;
+    return topKg ? handlers.toJump(topKg * g.percentOfTop, rounding) : fromE1rm(g);
   }));
 }
 // And the other way: which part of the e1RM a target is.

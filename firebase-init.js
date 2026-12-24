@@ -87,7 +87,7 @@ const DEFAULT_PROFILE_DATA = {
     barbellKg: 20,
     barbellLb: 45,
     collars: false,
-    platesKg: Object.fromEntries([25, 20, 15, 10, 5, 2.5, 1.25].map((d) => [d, { count: 0, unlimited: true }])),
+    platesKg: Object.fromEntries([25, 20, 15, 10, 5, 2.5, 1.25, 1, 0.5].map((d) => [d, { count: 0, unlimited: d > 1 }])),
     platesLb: Object.fromEntries([45, 35, 25, 10, 5, 2.5].map((d) => [d, { count: 0, unlimited: true }]))
   }
 };
@@ -461,7 +461,7 @@ async function importProfile(uid, name, seedData, library) {
 // A shared profile has a read-only copy at shares/{code}, where code is the random part of its link. The profile's own
 // shareCode says which code is current; firestore.rules refuses every other one. Each time sharing is turned on it
 // gets a new code, so old links never work again. Changes to a profile are written to its copy as well.
-const SHARED_FIELDS = ["name", "maxes", "rounding", "customExercises", "e1rms", "machines", "logs", "plateSettings", "trackedLifts", "trackSbd", "weekTitles"];
+const SHARED_FIELDS = ["name", "maxes", "rounding", "customExercises", "e1rms", "jumps", "machines", "logs", "plateSettings", "trackedLifts", "trackSbd", "weekTitles"];
 const shareCodes = new Map(); // profile id -> current code, kept up to date from every profile read below
 const chosenMachines = new Map(); // profile id -> { exercise name: machine id }, kept up to date in the same way
 

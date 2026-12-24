@@ -86,7 +86,7 @@ function remembered() {
 }
 
 // options: { profiles, profileId, program, resume, loadProfile(id), saveLayout(id, positions), saveLinks(id, links),
-//   saveWorkouts(id, data), weightFromE1rm(e1rm, set), estimate1RM(weight, reps, rpe), machines(), settingFor(machine, real), openPicture(machine),
+//   saveWorkouts(id, data), weightFromE1rm(e1rm, set, jump), toJump(kg, jump), standardJump, jumpChoices(plateSettings, current), estimate1RM(weight, reps, rpe), machines(), settingFor(machine, real), openPicture(machine),
 //   openMachines(), newMachine(choose(id)), toast(text, ms, action), listSchemes(), saveScheme(scheme), deleteScheme(id), loadDetails(),
 //   saveDetails(exerciseId, details), loadColors(),
 //   saveColors(colors), openPage('scheme'), onClose() }. exerciseId: the card to open on, or null. resume: as it was before the page was reloaded.
@@ -195,10 +195,12 @@ function showEditor() {
     })),
     onSelect: (id) => { editing = id; showEditor(); },
     e1rms: () => graph.links.filter((l) => drafts.get(l.schemeId) === editing || l.schemeId === editing).map(({ exerciseId: id }) => ({
-      id, name: graph.exercises.find((e) => e.id === id).name, kg: e1rmOf(id), fromMaxes: usesMaxes(id)
+      id, name: graph.exercises.find((e) => e.id === id).name, kg: e1rmOf(id), rounding: roundingOf(id), fromMaxes: usesMaxes(id)
     })),
     onE1rm: saveE1rm,
     weightFromE1rm: app.weightFromE1rm,
+    toJump: app.toJump,
+    standardJump: app.standardJump,
     onNew: () => createScheme(),
     onChange: (changed) => {
       const source = graph.schemes.find((s) => drafts.get(s.id) === changed.id);
@@ -401,6 +403,7 @@ function targetsOf(scheme, link) {
   const result = {};
   const isLift = usesMaxes(link.exerciseId);
   const e1rm = isLift ? null : e1rmOf(link.exerciseId);
+  const rounding = roundingOf(link.exerciseId);
   for (const { week, sessions } of blockWeeks(scheme, link.repeated)) {
     sessions.forEach((session, si) => {
       let top = null;
@@ -409,8 +412,8 @@ function targetsOf(scheme, link) {
         const group = { ...g, ...link.overrides[key] };
         const place = placeOf(link.exerciseId, key);
         const note = place ? parseNote(lineAt(place).note) : {};
-        const fromTop = group.percentOfTop && top ? Math.round(top * group.percentOfTop * 2) / 2 : null;
-        const fromE1rm = app.weightFromE1rm(e1rm, { percent: group.percent, reps: group.reps?.min, rpe: group.rpe });
+        const fromTop = group.percentOfTop && top ? app.toJump(top * group.percentOfTop, rounding) : null;
+        const fromE1rm = app.weightFromE1rm(e1rm, { percent: group.percent, reps: group.reps?.min, rpe: group.rpe }, rounding);
         const fromNote = note.real ?? note.target;
         const hint = fromTop ?? fromE1rm ?? (fromNote == null ? '' : `${fromNote}${note.onStack && note.real == null ? ' stack' : ''}`);
         result[key] = { value: group.targetKg ?? '', hint, place, fromMaxes: isLift && group.percent != null };
@@ -434,15 +437,29 @@ function saveE1rm(input) {
   refreshTargets();
 }
 
+// The smallest jump of an exercise, or null. A machine with weights of its own gets the closest of those, so nothing is rounded before.
+const jumpOf = (exerciseId) => profile.jumps?.[graph.exercises.find((e) => e.id === exerciseId).name] ?? null;
+const roundingOf = (exerciseId) => (machineOf(exerciseId)?.settings?.length ? app.standardJump : jumpOf(exerciseId) ?? app.standardJump);
+
+function saveJump(select) {
+  const { name } = graph.exercises.find((e) => e.id === select.dataset.jump);
+  const { [name]: _, ...others } = profile.jumps || {};
+  profile.jumps = select.value ? { ...others, [name]: Number(select.value) } : others;
+  app.saveWorkouts(profileId, { jumps: profile.jumps });
+  const step = root.querySelector('#board-step');
+  if (step) step.placeholder = select.value || step.dataset.standard;
+  refreshTargets();
+}
+
 // Whether the workout card suggests more weight, and how much. An empty step: what the progression says.
 function saveEarning(input) {
   const { name } = graph.exercises.find((e) => e.id === input.dataset.earning);
   const before = profile.earning?.[name] || {};
-  const now = input.type === 'checkbox' ? { ...before, on: input.checked } : { ...before, step: parseNumber(input.value, 'increment') || null };
+  const now = input.type === 'checkbox' ? { ...before, [input.dataset.choice]: input.checked } : { ...before, step: parseNumber(input.value, 'increment') || null };
   if (input.type !== 'checkbox') input.value = now.step ?? '';
   profile.earning = { ...profile.earning, [name]: now };
   app.saveWorkouts(profileId, { earning: profile.earning });
-  root.querySelector('#board-earning').classList.toggle('hidden', !now.on);
+  root.querySelector('#board-earning').classList.toggle('hidden', !now.on && !now.whole);
 }
 
 const machineOf = (exerciseId) => {
@@ -917,6 +934,7 @@ function build() {
     if (e.target.matches('[data-target]')) saveTarget(e.target);
     if (e.target.matches('[data-e1rm]')) saveE1rm(e.target);
     if (e.target.matches('[data-earning]')) saveEarning(e.target);
+    if (e.target.matches('[data-jump]')) saveJump(e.target);
     if (e.target.matches('[data-machine]')) saveMachine(selected, e.target.value);
     const { setting } = e.target.dataset;
     const edited = graph?.exercises.find((x) => x.id === e.target.dataset.exercise);
@@ -1390,7 +1408,7 @@ function exerciseDetails(e) {
       ${calculatorHtml()}
       <p class="board-panel-note">Gives the weeks below a weight, from their % of 1RM or from their RPE and lowest reps.</p>`}
       ${usesMaxes(e.id) ? '' : machineField(e.id)}
-      ${usesMaxes(e.id) ? '' : earningField(e, scheme)}
+      ${usesMaxes(e.id) ? '' : jumpField(e.id) + earningField(e, scheme)}
       <h3>Weeks</h3>${weekTable(scheme, link)}` : ''}
     ${scheme ? '<p class="board-panel-note">Targets are real weights, for this exercise only. A grey one comes from the top set, the e1RM or the note on that workout card, in that order. Type a weight to set your own.</p>' : ''}
     ${scheme ? repeatField(e.id, scheme) : ''}
@@ -1398,13 +1416,21 @@ function exerciseDetails(e) {
     <label class="board-check"><input type="checkbox" data-exercise="${esc(e.id)}" data-setting="sides" ${e.sides === 'each' ? 'checked' : ''} /> Left and right arm separately</label>`;
 }
 
+function jumpField(id) {
+  const jump = jumpOf(id);
+  return `<h3><label for="board-jump">Smallest jump</label></h3>
+    <select id="board-jump" class="board-select" data-jump="${esc(id)}"><option value="">Standard (rounds to ${app.standardJump} kg)</option>${app.jumpChoices(profile.plateSettings, jump).map((kg) => `<option value="${esc(kg)}" ${kg === jump ? 'selected' : ''}>${esc(kg)} kg</option>`).join('')}</select>
+    <p class="board-panel-note">The choices come from the weights you have. Change those in the exercise's Edit form on a workout.</p>`;
+}
+
 function earningField({ id, name }, scheme) {
   if (keepsWeight(scheme)) return `<h3>Adding weight</h3><p class="board-panel-note">This progression keeps the weight the same (${METHODS[scheme.method]}), so more weight is never suggested. Change its Method if you want that.</p>`;
-  const { on, step } = profile.earning?.[name] || {};
+  const { on, step, whole } = profile.earning?.[name] || {};
   return `<h3>Adding weight</h3>
-    <label class="board-check"><input type="checkbox" data-earning="${esc(id)}" ${on ? 'checked' : ''} /> Suggest more weight when every set earns it</label>
-    <div id="board-earning" class="${on ? '' : 'hidden'}"><label class="board-panel-note" for="board-step">How much to add, real kg</label>
-      <input id="board-step" class="board-select" data-earning="${esc(id)}" inputmode="decimal" value="${esc(step ?? '')}" placeholder="${defaultStep(scheme.rules)}" autocomplete="off" />
+    <label class="board-check"><input type="checkbox" data-earning="${esc(id)}" data-choice="on" ${on ? 'checked' : ''} /> Suggest more weight when every set earns it</label>
+    <label class="board-check"><input type="checkbox" data-earning="${esc(id)}" data-choice="whole" ${whole ? 'checked' : ''} /> Look at all sets, not just the first</label>
+    <div id="board-earning" class="${on || whole ? '' : 'hidden'}"><label class="board-panel-note" for="board-step">How much to add, real kg</label>
+      <input id="board-step" class="board-select" data-earning="${esc(id)}" inputmode="decimal" value="${esc(step ?? '')}" placeholder="${esc(jumpOf(id) ?? defaultStep(scheme.rules))}" data-standard="${defaultStep(scheme.rules)}" autocomplete="off" />
       <p class="board-panel-note">The workout card asks first. ${e1rmOf(id) ? "A week you raise there gets a weight of its own and no longer follows the e1RM. The e1RM is kept: empty that week's target below to go back to it." : 'A week you raise there gets that weight as its target below.'}</p></div>`;
 }
 
