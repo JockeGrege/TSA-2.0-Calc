@@ -1368,7 +1368,6 @@ input.rpe-red {
   max-width: 480px;
   max-height: 90vh;
   overflow-y: auto;
-  padding-bottom: env(safe-area-inset-bottom);
   animation: slideUp 0.25s ease;
 }
 
@@ -1385,6 +1384,7 @@ input.rpe-red {
   border-bottom: 1px solid var(--border);
   position: sticky;
   top: 0;
+  z-index: 1; /* above what's transformed in the form, like the arrow of the machine field */
   background: var(--bg-card);
 }
 
@@ -1399,10 +1399,11 @@ input.rpe-red {
 .modal-footer {
   display: flex;
   gap: 10px;
-  padding: 16px 20px;
+  padding: 16px 20px calc(16px + env(safe-area-inset-bottom)); /* here, so the form doesn't show below it */
   border-top: 1px solid var(--border);
   position: sticky;
   bottom: 0;
+  z-index: 1;
   background: var(--bg-card);
 }
 
