@@ -260,6 +260,117 @@ test('nothing is asked when the lift went as planned, has no RPE, or another tar
   assert.equal(await asks(lifted('36.5', '8'), { earning: { [NAME]: { on: true } } }, 6), false);
 });
 
+// 3 × 6-8 at RPE 8, which the e1RM puts at 17.5 kg. sets: [reps, rpe, weight].
+const side = async (sets, { reps = '6-8', step = null, on = false, count = '3', whole = true, ...more } = {}) => {
+  const { app } = await start({ customExercises: block(() => line(reps, null, { sets: count, intensity: 'RPE 8', rpe: 8 })), e1rms: { [NAME]: 22.3 }, earning: { [NAME]: { on, step, whole } }, ...more });
+  const next = [];
+  sets.forEach(([r, rpe, weightUsed = '17.5'], i) => {
+    Object.entries({ weightUsed, repsDone: String(r), rpe }).forEach(([field, value]) => app.saveLog(1, 0, 0, field, value, i));
+    next.push((on ? app.earnedOn(1, 0, 0)?.kg : null) ?? app.fromLift(1, 0, 0)?.weeks[0].kg ?? null);
+  });
+  return { app, next };
+};
+
+test('looking at all sets: the coming weeks follow them, and only once they are done', async () => {
+  const next = async (...args) => (await side(...args)).next;
+  same(await next([[8, '7.5'], [8, '7.5'], [6, '8']]), [null, null, null]); // the owner's own: stay
+  same(await next([[8, '7.5'], [8, '7.5'], [8, '8']]), [null, null, 18.5]);
+  same(await next([[8, '6'], [8, '6'], [8, '6']]), [null, null, 19.5]); // easy: two steps
+  same(await next([[8, '6'], [8, '6'], [8, '6.5']]), [null, null, 18.5]);
+  same(await next([[8, '6'], [8, '6'], [8, '']]), [null, null, 18.5]); // nobody knows
+  same(await next([[8, '8'], [8, '8'], [8, '8.5']]), [null, null, null]);
+  same(await next([[5, '9'], [6, '8'], [6, '8']]), [null, null, null]); // one bad set
+  same(await next([[6, '8'], [6, '9'], [5, '9']]), [null, null, 17]);
+  same(await next([[8, '8'], [5, '8'], [5, '8']]), [null, null, 17]); // two bad ones: down, however good the first was
+  same(await next([[8, '8'], [8, '8'], [8, '8']], { step: 0.25 }), [null, null, 17.75]); // the person's own step, however small
+  same(await next([[7, '8', '20'], [7, '8', '20'], [6, '8', '20']]), [null, null, 20]); // heavier than planned, and it went well
+  same(await next([[8, '8'], [8, '8'], [6, '8', '15']]), [null, null, null]); // the last one lighter: the plan stays
+  same(await next([[5, '9']], { count: '1' }), [16.5]); // the only set decides
+});
+
+test('without a range, the planned reps at the planned RPE are no reason for more', async () => {
+  const next = async (sets) => (await side(sets, { reps: '6' })).next.at(-1);
+  assert.equal(await next([[6, '8'], [6, '8'], [6, '8']]), null);
+  assert.equal(await next([[6, '7'], [6, '7'], [6, '7.5']]), 18.5);
+});
+
+test('with more weight for reps turned on, the same rules count', async () => {
+  same((await side([[8, '7.5'], [8, '7.5'], [6, '8']], { on: true })).next, [null, null, null]);
+  same((await side([[8, '7.5'], [8, '7.5'], [8, '8']], { on: true })).next, [null, null, 18.5]);
+  same((await side([[5, '9'], [5, '9'], [5, '9']], { on: true })).next, [null, null, 16.5]);
+  const { app, next } = await side([[8, '6'], [8, '6'], [8, '6']], { on: true });
+  same(next, [null, null, 19.5]);
+  assert.match(app.earnedHtml(1, 0, 0), /two steps/);
+});
+
+test('the card says which sets it goes by, and why', async () => {
+  const { app } = await side([[8, '7.5'], [8, '7.5'], [8, '8']]);
+  assert.match(app.earnedHtml(1, 0, 0), /You did 17\.5 kg × 8 at RPE 7\.5, 7\.5, 8\. Every set reached the top, so one step up\./);
+  const hard = await side([[5, '9'], [5, '9'], [6, '8']]);
+  assert.match(hard.app.earnedHtml(1, 0, 0), /2 sets were too hard or under the planned reps, so less weight\./);
+});
+
+test('off until it is chosen: the first set decides, as before', async () => {
+  same((await side([[8, '7.5'], [8, '7.5'], [6, '8']], { whole: false })).next, [19, 19, 19]);
+  same((await side([[8, '6'], [8, '6'], [8, '6']], { whole: false, on: true })).next, [null, null, 18.5]); // one step
+});
+
+test('all sets, for an exercise without an e1RM: its own targets move, light weeks stay', async () => {
+  const week1 = async (sets, make) => {
+    const { app, state, targets } = await start({ customExercises: block(make), earning: { [NAME]: { whole: true, step: 2.5 } } });
+    sets.forEach(([reps, rpe], i) => Object.entries({ weightUsed: '25', repsDone: String(reps), hold: '10', rpe }).forEach(([f, v]) => app.saveLog(1, 0, 0, f, v, i)));
+    const weeks = app.fromLift(1, 0, 0)?.weeks.map((w) => [w.week, w.kg, w.pick]) ?? null;
+    if (weeks) app.raiseWeeks(1, 0, 0, app.fromLift(1, 0, 0).weeks.filter((w) => w.pick));
+    const after = targets();
+    if (weeks) app.undoEarned(1, 0, 0);
+    return { weeks, after, back: targets(), html: app.earnedHtml(1, 0, 0), state };
+  };
+  const up = await week1([[8, '7'], [8, '7'], [8, '7']]);
+  same(up.weeks, [[2, 27.5, true]]);
+  same(up.after, [25, 27.5, 27.5, 28.8, 25, 30, 31.3, 32.5]);
+  same(up.back, TARGETS);
+  same((await week1([[8, '7'], [8, '7'], [6, '7']])).weeks, null); // the plan goes on
+  const down = await week1([[6, '8'], [6, '8'], [5, '8']]);
+  same(down.weeks.map(([w, , pick]) => [w, pick]), [[2, true], [3, false], [4, false]]); // not the light week, nor other reps
+  assert.ok(down.weeks.every(([, kg]) => kg < 25));
+  // Beyond the RPE chart, and no weight planned: a step.
+  const high = (i) => line('15-20', null, { intensity: '', type: 'other', rpe: null });
+  same((await week1([[20, ''], [20, ''], [20, '']], high)).weeks[0], [2, 27.5, true]);
+  const less = await week1([[14, ''], [14, ''], [15, '']], high);
+  same(less.weeks[0], [2, 22.5, true]);
+  assert.match(less.html, /You did 25 kg × 14, 14, 15\. 2 sets were[\s\S]*no weight yet/);
+});
+
+test('all sets: the back-offs count too, and the card waits for them', async () => {
+  const lines = () => [line('5-6', 28, { name: `${NAME} - top set`, sets: '1' }), line('8-10', null, { name: `${NAME} - back-off`, sets: '2', percentOfTop: 0.85 })];
+  const { app, train } = await start({ customExercises: block(lines), earning: { [NAME]: { whole: true, step: 1 } } });
+  train(1, 6, [{ rpe: '7' }]);
+  assert.equal(app.fromLift(1, 0, 0), null);
+  train(1, 10, [{ rpe: '7' }, { rpe: '7' }], 1);
+  assert.equal(app.fromLift(1, 0, 0).weeks[0].kg, 29);
+  train(1, 7, [{ rpe: '7' }, { rpe: '7' }], 1);
+  assert.ok(app.fromLift(1, 0, 0).weeks[0].kg < 28);
+});
+
+test('the smallest jump is what weights are rounded to, and the step', async () => {
+  const next = async (sets, jump, more) => (await side(sets, { jumps: { [NAME]: jump }, ...more })).next.at(-1);
+  const all = (reps, rpe) => [[reps, rpe], [reps, rpe], [reps, rpe]];
+  assert.equal(await next(all(8, '8'), 1.25), 18.75);
+  assert.equal(await next(all(8, '8'), 2.5), 20);
+  assert.equal(await next(all(8, '8'), 2.5, { step: 1 }), 18.5); // a step of its own comes first
+  assert.equal(await next(all(8, '8'), 1.25, { on: true }), 18.75);
+  assert.equal(await next(all(5, '9'), 1.25), 16.25);
+  assert.equal(await next([[8, '7.5']], 1.25, { whole: false }), 18.75); // the first set, as before
+});
+
+test('the choice is saved from the form and survives a file', async () => {
+  const { app, state, stored } = await start({ earning: { [NAME]: { on: true, step: 2.5, whole: 'yes' } } });
+  same(state.earning[NAME], { on: true, step: 2.5, raised: {} });
+  app.saveEarning(NAME, false, true, 0.25);
+  same(stored.a.earning[NAME], { raised: {}, on: false, step: 0.25, whole: true });
+  same(app.cleanEarning(stored.a.earning)[NAME], { on: false, step: 0.25, whole: true, raised: {} });
+});
+
 test('Not now to a lift stays until the lift changes', async () => {
   const { app, state, train } = await start(fromE1rm());
   train(1, 5, lifted('35', '8'));

@@ -525,6 +525,7 @@ export function renameExercise(profile, program, ownSchemes, exerciseId, text, n
   const { [before]: e1rm, ...e1rms } = profile.e1rms || {};
   const { [before]: machine, ...machines } = profile.machines || {};
   const { [before]: earning, ...earnings } = profile.earning || {};
+  const { [before]: jump, ...jumps } = profile.jumps || {};
   return {
     id, schemes,
     data: {
@@ -533,6 +534,7 @@ export function renameExercise(profile, program, ownSchemes, exerciseId, text, n
       ...(e1rm ? { e1rms: { ...e1rms, [name]: e1rm } } : {}),
       ...(machine ? { machines: { ...machines, [name]: machine } } : {}),
       ...(earning ? { earning: { ...earnings, [name]: earning } } : {}),
+      ...(jump ? { jumps: { ...jumps, [name]: jump } } : {}),
       ...(profile.boardLayout ? { boardLayout: place ? { ...layout, [id]: place } : layout } : {})
     }
   };

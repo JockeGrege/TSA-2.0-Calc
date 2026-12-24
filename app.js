@@ -4,7 +4,7 @@
  */
 
 // Bump with every release so it matches the git tag (vX.Y.Z), along with CACHE_VERSION in sw.js.
-const APP_VERSION = '1.10.0';
+const APP_VERSION = '1.10.1';
 // True only inside the Android app (Capacitor): scripts/build-www.mjs adds capacitor.js to that build's index.html.
 const IS_NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const HEADER_BRAND = '<span class="header-brand" role="img" aria-label="Anvil"></span>';
@@ -59,7 +59,8 @@ const WARMUP_SCHEMES = {
 };
 
 // ========== PLATE CALCULATOR DATA ==========
-const PLATE_DENOMS_KG = [25, 20, 15, 10, 5, 2.5, 1.25];
+const PLATE_DENOMS_KG = [25, 20, 15, 10, 5, 2.5, 1.25, 1, 0.5];
+const EXTRA_PLATES_KG = [1, 0.5]; // not everyone has these, so only once they're chosen
 const PLATE_DENOMS_LB = [45, 35, 25, 10, 5, 2.5];
 const BARBELL_OPTIONS_KG = [12, 15, 20, 25, 30];
 const BARBELL_OPTIONS_LB = [33, 35, 45, 55];
@@ -71,7 +72,9 @@ const PLATE_VISUAL_KG = {
   10:   { color: '#4ade80', width: 16, height: 80 },
   5:    { color: '#f8fafc', width: 12, height: 60, border: '#334155' },
   2.5:  { color: '#000000', width: 8,  height: 45, border: '#6b7280' },
-  1.25: { color: '#6b7280', width: 6,  height: 35, border: '#000000' }
+  1.25: { color: '#6b7280', width: 6,  height: 35, border: '#000000' },
+  1:    { color: '#4ade80', width: 6,  height: 31, border: '#14532d' },
+  0.5:  { color: '#f8fafc', width: 5,  height: 27, border: '#334155' }
 };
 const PLATE_VISUAL_LB = {
   45: { color: '#dc2626', width: 26, height: 100 },
@@ -86,7 +89,7 @@ const BARBELL_ICON_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="
 
 function defaultPlateSettings() {
   const platesKg = {};
-  PLATE_DENOMS_KG.forEach((d) => { platesKg[d] = { count: 0, unlimited: true }; });
+  PLATE_DENOMS_KG.forEach((d) => { platesKg[d] = { count: 0, unlimited: !EXTRA_PLATES_KG.includes(d) }; });
   const platesLb = {};
   PLATE_DENOMS_LB.forEach((d) => { platesLb[d] = { count: 0, unlimited: true }; });
   return {
@@ -114,6 +117,7 @@ const state = {
   // Custom program overrides: { "1-0-3": { name, sets, reps, ... } } keyed by week-dayIdx-exIdx
   // or full custom days stored
   customExercises: {}, // week -> dayIdx -> array of exercises (full override if present)
+  jumps: {}, // exercise name -> the smallest jump its weights go by, in real kg. Without one they're rounded to STANDARD_JUMP
   e1rms: {}, // exercise name -> its e1RM in real kg. Not for squat, bench and deadlift: those are in maxes
   machines: {}, // exercise name -> id of the machine it's done on
   // Exercise name -> { on, step, raised }, for exercises whose card suggests more weight when it's earned. step: how much, in real kg,
@@ -149,7 +153,7 @@ const state = {
   progressFilterMode: 'all', // 'all' | 'main' | 'accessory' - session-only, never saved or synced (changed too often to sync)
 
   // RPE Calculator (session-only scratch calculator; never saved or synced)
-  rpeCalc: { weight: '', reps: '', rpe: '', targetReps: 1, roundIncrement: null }, // roundIncrement: null | 1.25 | 2.5
+  rpeCalc: { weight: '', reps: '', rpe: '', targetReps: 1, roundIncrement: null, exercise: null }, // roundIncrement: null | 1.25 | 2.5, or the exercise's own jump. exercise: whose form it's open over
 
   // Standalone Warmup Calculator (session-only scratch calculator; never saved or synced)
   warmupCalc: { targetWeight: '', scheme: null }, // scheme: null | 'slow' | 'medium' | 'fast'
@@ -273,9 +277,10 @@ function estimate1RM(weight, reps, rpe) {
 
 // The weight for a set from an exercise's own e1RM: its percentage, or else the RPE chart at the set's lowest reps. The chart
 // stops at 12 reps and RPE 6; beyond that there's no weight rather than a guess. Also used by the board.
-function weightFromE1rm(e1rm, { percent, reps, rpe }) {
+const STANDARD_JUMP = 0.5;
+function weightFromE1rm(e1rm, { percent, reps, rpe }, jump = STANDARD_JUMP) {
   const part = percent ?? RPE_CHART[String(rpe)]?.[reps - 1];
-  return e1rm && part ? mround(e1rm * part, 0.5) : null;
+  return e1rm && part ? toJump(e1rm * part, jump) : null;
 }
 
 function rpeColorClass(rpe) {
@@ -286,6 +291,9 @@ function rpeColorClass(rpe) {
   if (v < 9.5) return 'rpe-orange';
   return 'rpe-red';
 }
+
+// At least one jump, so a light weight doesn't become nothing.
+const toJump = (kg, jump) => mround(kg, jump) || jump;
 
 function mround(value, multiple) {
   if (!multiple || multiple <= 0) return value;
@@ -357,15 +365,41 @@ function computePlateBreakdown(targetWeight) {
     }
   });
 
+  // Heaviest first can miss with small plates: 2 is 1 + 1, not 1.25 + 0.5.
+  const closer = remaining > 0.001 ? closestPlates(perSide, denoms, plates) : null;
+  const better = closer && closer.leftover < remaining - 0.001 ? closer : { plates: breakdown, leftover: remaining };
+
   return {
     barbell,
     collars: state.plateSettings.collars,
     collarWeight,
-    perSide: breakdown,
-    leftoverPerSide: remaining,
+    perSide: better.plates,
+    leftoverPerSide: better.leftover,
     shortBy,
     unit
   };
+}
+
+// The plates for one side that come closest without going over, and the fewest of them: { plates, leftover }.
+function closestPlates(perSide, denoms, owned) {
+  const UNIT = 0.25; // every plate is a multiple of this
+  const size = Math.floor(perSide / UNIT + 1e-9);
+  // For each weight: the plates that make it, or null.
+  let made = Array(size + 1).fill(null);
+  made[0] = { n: 0, plates: [] };
+  denoms.forEach((d) => {
+    const { count = 0, unlimited = false } = owned[d] || {};
+    const step = d / UNIT;
+    made = made.map((best, at) => {
+      for (let n = 1; n * step <= at && (unlimited || n <= Math.floor(count / 2)); n++) {
+        const rest = made[at - n * step];
+        if (rest && (!best || rest.n + n < best.n)) best = { n: rest.n + n, plates: [...rest.plates, { denom: d, count: n }] };
+      }
+      return best;
+    });
+  });
+  const at = made.findLastIndex(Boolean);
+  return { plates: made[at].plates, leftover: perSide - at * UNIT };
 }
 
 function formatPlateBreakdown(breakdown) {
@@ -1661,12 +1695,24 @@ function renderPlateCalculator() {
 const RPE_CALC_REPS_OPTIONS = Array.from({ length: 12 }, (_, i) => i + 1);
 const RPE_CALC_RPE_OPTIONS = ['10', '9.5', '9', '8.5', '8', '7.5', '7', '6.5', '6'];
 
+const CALC_ROUNDINGS = [1.25, 2.5];
+
 function renderRpeCalc() {
+  state.rpeCalc.exercise = null;
+  if (!CALC_ROUNDINGS.includes(state.rpeCalc.roundIncrement)) state.rpeCalc.roundIncrement = null; // an exercise's own jump
+  mainEl.innerHTML = `${rpeCalcHtml()}
+    <button class="link-btn mt-2" onclick="openRpeInfoModal()">About the RPE Calculator</button>`;
+}
+
+// An exercise's e1RM is always in real kg, whatever the plates are in.
+const rpeCalcUnit = () => (state.rpeCalc.exercise === null ? getPlateUnit() : 'real kg');
+
+function rpeCalcHtml() {
   const rc = state.rpeCalc;
-  let html = `
+  return `
     <div class="form-row">
       <div class="form-group">
-        <label>Weight (${getPlateUnit()})</label>
+        <label>Weight (${rpeCalcUnit()})</label>
         <input type="text" inputmode="decimal" placeholder="0"
           value="${escapeHtml(rc.weight)}"
           onchange="this.value = updateRpeCalc('weight', this.value)"
@@ -1688,9 +1734,46 @@ function renderRpeCalc() {
       </div>
     </div>
     <div id="rpe-calc-results">${renderRpeCalcResults()}</div>
-    <button class="link-btn mt-2" onclick="openRpeInfoModal()">About the RPE Calculator</button>
   `;
-  mainEl.innerHTML = html;
+}
+
+// The calculator over an exercise's form, which stays as it is underneath. The button at the bottom and the phone's back both
+// lead back to it.
+const isFormCalcOpen = () => !!document.querySelector('.calc-view');
+function openFormCalc() {
+  const exercise = exerciseName(document.getElementById('edit-name').value);
+  if (state.rpeCalc.exercise !== exercise) Object.assign(state.rpeCalc, { weight: '', reps: '', rpe: '', exercise }); // not another exercise's set
+  if (jumpInForm()) state.rpeCalc.roundIncrement = jumpInForm();
+  else if (!CALC_ROUNDINGS.includes(state.rpeCalc.roundIncrement)) state.rpeCalc.roundIncrement = null;
+  const view = document.createElement('div');
+  view.className = 'calc-view';
+  view.setAttribute('role', 'dialog');
+  view.setAttribute('aria-modal', 'true');
+  view.setAttribute('aria-label', 'RPE Calculator');
+  view.innerHTML = `
+    <div class="calc-view-body"><h2>RPE Calculator</h2>${rpeCalcHtml()}</div>
+    <button type="button" class="btn btn-secondary btn-block" onclick="closeFormCalc()">Back to ${escapeHtml(exercise || 'the exercise')}</button>`;
+  document.body.append(view);
+  view.querySelector('input').focus();
+  pushHistoryEntry();
+}
+function removeFormCalc() {
+  document.querySelector('.calc-view').remove();
+  document.getElementById('edit-e1rm-calc').focus();
+}
+function closeFormCalc() {
+  removeFormCalc();
+  consumeHistoryEntry();
+}
+
+// Only fills in the field: the form's Save keeps it.
+function useCalculatedE1rm(button) {
+  const { weight, reps, rpe } = state.rpeCalc;
+  const field = document.getElementById('edit-e1rm');
+  field.value = estimate1RM(weight, reps, rpe);
+  field.dispatchEvent(new Event('input')); // the target follows it
+  button.textContent = 'Filled in';
+  button.disabled = true;
 }
 
 function renderRpeCalcResults() {
@@ -1701,13 +1784,15 @@ function renderRpeCalcResults() {
     return `<p class="note">Enter your last set for weight suggestions</p>`;
   }
 
-  const unit = getPlateUnit();
+  const unit = rpeCalcUnit();
   const rows = rpeChartRowsForReps(rc.targetReps, e1rm);
   const decimals = rc.roundIncrement === 1.25 ? 2 : 1;
+  const roundings = [...new Set([...CALC_ROUNDINGS, ...(rc.exercise !== null && rc.roundIncrement ? [rc.roundIncrement] : []), ...(rc.exercise !== null && jumpInForm() ? [jumpInForm()] : [])])].sort((x, y) => x - y);
 
   return `
     <div class="card-title" style="margin-top:16px;">Estimated 1RM</div>
-    <div class="card"><div class="e1rm">${e1rm} ${unit}</div></div>
+    <div class="card"><div class="e1rm">${e1rm} ${unit}</div>
+      ${rc.exercise === null ? '' : '<button type="button" class="btn btn-primary btn-block mt-2" onclick="useCalculatedE1rm(this)">Fill in as e1RM</button>'}</div>
     <div class="card-title" style="margin-top:16px;">RPE chart with weight suggestions</div>
     <div class="card">
       <p class="note" style="margin-bottom:8px;">How many reps is your next set?</p>
@@ -1715,14 +1800,10 @@ function renderRpeCalcResults() {
         ${RPE_CALC_REPS_OPTIONS.map((n) => `<button class="choice-btn ${rc.targetReps === n ? 'active' : ''}" onclick="setRpeCalcTargetReps(${n})">${n}</button>`).join('')}
       </div>
       <div class="form-row mb-2">
-        <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;color:var(--text-muted);">
-          <input type="checkbox" style="width:auto;" ${rc.roundIncrement === 1.25 ? 'checked' : ''} onchange="setRpeCalcRounding(this.checked ? 1.25 : null)" />
-          Round to nearest 1.25
-        </label>
-        <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;color:var(--text-muted);">
-          <input type="checkbox" style="width:auto;" ${rc.roundIncrement === 2.5 ? 'checked' : ''} onchange="setRpeCalcRounding(this.checked ? 2.5 : null)" />
-          Round to nearest 2.5
-        </label>
+        ${roundings.map((kg) => `<label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;color:var(--text-muted);">
+          <input type="checkbox" style="width:auto;" ${rc.roundIncrement === kg ? 'checked' : ''} onchange="setRpeCalcRounding(this.checked ? ${kg} : null)" />
+          Round to nearest ${kg}
+        </label>`).join('')}
       </div>
       <table class="warmup-table">
         <thead><tr><th>RPE</th><th>% of 1RM</th><th>${unit}</th></tr></thead>
@@ -1750,8 +1831,10 @@ function refreshRpeCalcResults() {
 
 function updateRpeCalc(field, value) {
   const sanitized = field === 'weight' ? sanitizeNonNegativeDecimal(value) : value;
-  state.rpeCalc[field] = sanitized;
-  refreshRpeCalcResults();
+  if (state.rpeCalc[field] !== sanitized) { // leaving the field unchanged would redraw the button being tapped
+    state.rpeCalc[field] = sanitized;
+    refreshRpeCalcResults();
+  }
   return sanitized;
 }
 
@@ -1869,6 +1952,7 @@ if (IS_NATIVE) {
   const NativeApp = window.Capacitor.registerPlugin('App');
   NativeApp.addListener('backButton', () => {
     if (isPictureOpen()) closePicture();
+    else if (isFormCalcOpen()) closeFormCalc();
     else if (isNoteFullScreen()) toggleNoteFullScreen();
     else if (!document.getElementById('modal-overlay').classList.contains('hidden')) closeModal();
     else if (boardOpen && board.back()) { /* it closed something on the board */ }
@@ -1880,6 +1964,7 @@ if (IS_NATIVE) {
 window.addEventListener('popstate', () => {
   if (suppressPopstate) { suppressPopstate = false; return; }
   if (isPictureOpen()) { removePicture(); return; }
+  if (isFormCalcOpen()) { removeFormCalc(); return; }
   if (isNoteFullScreen()) { setNoteFullScreen(false); return; }
   if (!document.getElementById('modal-overlay').classList.contains('hidden')) {
     performCloseModal();
@@ -2261,6 +2346,9 @@ function updateBoard() {
         window.Firebase.saveProfileData(uid, id, data, { waitForServer: false });
       },
       weightFromE1rm,
+      toJump,
+      standardJump: STANDARD_JUMP,
+      jumpChoices: (plateSettings, current) => jumpChoices(ownedSmall(cleanPlateSettings(plateSettings)), current),
       estimate1RM,
       machines: () => state.machineList ?? [],
       settingFor: (machine, real) => machineMath?.settingFor(machine, real),
@@ -2343,6 +2431,7 @@ function defaultProfileData() {
     rounding: 2.5,
     customExercises: {},
     e1rms: {},
+    jumps: {},
     earning: {},
     logs: {},
     plateSettings: defaultPlateSettings(),
@@ -2369,7 +2458,7 @@ function cleanTrackedLifts(trackedLifts) {
 function cleanEarning(earning) {
   const kg = (value) => (Number(value) > 0 && Number(value) <= 1000 ? Number(value) : null);
   return Object.fromEntries(Object.entries(earning || {}).filter(([, e]) => e && typeof e === 'object').map(([name, e]) => [name, {
-    on: e.on === true, step: kg(e.step),
+    on: e.on === true, step: kg(e.step), ...(e.whole === true ? { whole: true } : {}),
     raised: Object.fromEntries(Object.entries(e.raised || {}).filter(([key, r]) => /^\d-\d{1,2}-\d{1,2}$/.test(key) && kg(r?.kg)).map(([key, r]) => [key, { kg: kg(r.kg), before: kg(r.before) }]))
   }]));
 }
@@ -2399,6 +2488,7 @@ function applyProfileData(data) {
   // Also from shared profiles and imported files, so only numbers are let in.
   const weights = (byName) => Object.fromEntries(Object.entries(byName || {}).filter(([, kg]) => Number(kg) > 0).map(([name, kg]) => [name, Number(kg)]));
   state.e1rms = weights(data.e1rms);
+  state.jumps = weights(data.jumps);
   state.earning = cleanEarning(data.earning);
   state.logs = data.logs || defaults.logs;
   state.plateSettings = cleanPlateSettings(data.plateSettings);
@@ -2811,7 +2901,7 @@ async function duplicateProfileHandler(name) {
   try {
     // The board's fields are part of the program too. They aren't kept in state.
     const saved = await window.Firebase.loadProfileData(state.user.uid, state.profileId);
-    for (const field of ['links', 'machines', 'earning', 'boardLayout']) if (saved?.[field]) seed[field] = saved[field];
+    for (const field of ['links', 'machines', 'earning', 'jumps', 'boardLayout']) if (saved?.[field]) seed[field] = saved[field];
     await window.Firebase.createProfile(state.user.uid, name, seed);
     await refreshProfilesAndToast('Profile duplicated');
   } catch (e) {
@@ -2935,6 +3025,7 @@ async function importParsedProfile(parsed) {
     rounding: typeof parsed.rounding === 'number' ? parsed.rounding : defaults.rounding,
     customExercises: parsed.customExercises || {},
     e1rms: parsed.e1rms || {},
+    jumps: parsed.jumps || {},
     earning: cleanEarning(parsed.earning),
     logs: parsed.logs || {},
     plateSettings: parsed.plateSettings || defaults.plateSettings,
@@ -3594,15 +3685,16 @@ function lastHolds(week, dayIdx, exIdx) {
 
 function earnedOn(week, dayIdx, exIdx) {
   const choice = state.earning[exerciseName(getExercises(week, dayIdx)[exIdx].name)];
-  return choice?.on ? workOut('earnedWeight', [week, dayIdx, exIdx], { step: choice.step, raised: choice.raised }) : null;
+  return choice?.on ? workOut('earnedWeight', [week, dayIdx, exIdx], { step: choice.step, raised: choice.raised, whole: choice.whole }) : null;
 }
 
-// What the RPE of the first set says about the coming weeks. Only for exercises with an e1RM.
+// What the RPE of the first set says about the coming weeks, for exercises with an e1RM. Or what all sets say, for any exercise the
+// person chose that for.
 function askLift(week, dayIdx, exIdx) {
   const ex = getExercises(week, dayIdx)[exIdx];
-  if (!e1rmOf(ex)) return null;
-  const { on = false, raised = {} } = state.earning[exerciseName(ex.name)] || {};
-  return workOut('weightsFromLift', [week, dayIdx, exIdx], { part: (reps, rpe) => RPE_CHART[String(rpe)]?.[reps - 1], raised, earns: on });
+  const { on = false, step = null, raised = {}, whole = false } = state.earning[exerciseName(ex.name)] || {};
+  if (!whole && !e1rmOf(ex)) return null;
+  return workOut(whole ? 'weightsFromSets' : 'weightsFromLift', [week, dayIdx, exIdx], { step, part: (reps, rpe) => RPE_CHART[String(rpe)]?.[reps - 1], raised, earns: on });
 }
 
 function fromLift(week, dayIdx, exIdx) {
@@ -3616,10 +3708,11 @@ const laterHtml = (key, text, week) => (editedCards.has(raisedKey(key)) ? `<p cl
 function workOut(what, at, more) {
   if (state.readOnly || !machineMath || !state.machineList || progressions?.uid !== state.user?.uid) return null;
   const [week, dayIdx, exIdx] = at;
+  const ex = getExercises(week, dayIdx)[exIdx];
   try {
     return progressions.earned[what]({
       profile: state, program: PROGRAM, schemes: progressions.schemes, at,
-      sets: (of) => loggedSets(of.join('-')), real: loggedRealKg, machine: machineOf(getExercises(week, dayIdx)[exIdx]),
+      sets: (of) => loggedSets(of.join('-')), real: loggedRealKg, machine: machineOf(ex), jump: jumpOf(ex), rounding: roundingOf(ex),
       suggested: ([w, d, i]) => suggestedWeight(getExercises(w, d), i), ...more
     });
   } catch (e) {
@@ -3653,7 +3746,8 @@ function earnedHtml(week, dayIdx, exIdx) {
     return `<p>You've earned more. Week ${earned.week} is planned at ${weight(earned.kg)}.${undo}</p>`;
   }
   const weeks = earned.raise.map((r) => r.week);
-  const more = earned.added > earned.step + 0.05 ? `That's +${earned.added} kg real, your step is ${earned.step}: the machine has nothing in between. ` : '';
+  const easy = earned.steps > 1 ? 'Every set was at least 2 RPE easier than planned, so that\'s two steps. ' : '';
+  const more = easy + (earned.added > earned.step * earned.steps + 0.05 ? `That's +${earned.added} kg real, your step is ${earned.step}: the machine has nothing in between. ` : '');
   const light = earned.light.length ? ` ${weekList(earned.light.map((l) => l.week)).replace('w', 'W')} stay${earned.light.length > 1 ? '' : 's'} light.` : '';
   const e1rm = earned.fromE1rm ? ` ${weeks.length > 1 ? 'The changed weeks' : `Week ${weeks[0]}`} won't follow the e1RM (${e1rmOf(getExercises(week, dayIdx)[exIdx])} kg) any more. It's kept, and you can go back to it in Edit.` : '';
   return `<p>You've earned more: ${weight(earned.kg)} next time</p>
@@ -3662,7 +3756,7 @@ function earnedHtml(week, dayIdx, exIdx) {
 }
 
 // "35 kg × 5 at RPE 8", to tell whether a lift is still the one the person said "Not now" to.
-const liftText = ({ used, reps, rpe }) => `${used} kg × ${reps} at RPE ${rpe}`;
+const liftText = ({ used, reps, rpe }) => `${used} kg × ${reps}${rpe ? ` at RPE ${rpe}` : ''}`;
 
 function liftHtml(week, dayIdx, exIdx) {
   const key = getLogKey(week, dayIdx, exIdx);
@@ -3676,9 +3770,11 @@ function liftHtml(week, dayIdx, exIdx) {
   }
   const machine = machineOf(ex);
   const weight = (kg) => (machine && machineWeightHtml(machine, kg)) || `<strong>${escapeHtml(kg)}</strong> kg`;
-  return `<p>You did ${escapeHtml(liftText(lift))}${machine ? ' (real)' : ''}. Adjust the coming weeks to this lift?</p>
-    <div class="earned-weeks">${lift.weeks.map((w) => `<label><input type="checkbox" value="${escapeHtml(w.key)}" ${w.pick ? 'checked' : ''} /><span>Week ${w.week}: ${weight(w.kg)}<small>was ${escapeHtml(w.now)} kg${machine ? ' real' : ''}</small></span></label>`).join('')}</div>
-    <p class="note">Worked out for each week's own reps and RPE. The e1RM (${escapeHtml(e1rmOf(ex))} kg) stays as it is, and you can go back to it in Edit.</p>
+  const why = lift.steps ? `Every set reached the top${lift.steps > 1 ? ' and was at least 2 RPE easier than planned, so two steps up' : ', so one step up'}. `
+    : lift.down ? `${lift.down > 1 ? `${lift.down} sets were` : 'That was'} too hard or under the planned reps, so less weight. ` : '';
+  return `<p>You did ${escapeHtml(liftText(lift))}${machine ? ' (real)' : ''}. ${why}Adjust the coming weeks${lift.steps === undefined ? ' to this lift' : ''}?</p>
+    <div class="earned-weeks">${lift.weeks.map((w) => `<label><input type="checkbox" value="${escapeHtml(w.key)}" ${w.pick ? 'checked' : ''} /><span>Week ${w.week}: ${weight(w.kg)}<small>${w.now == null ? 'no weight yet' : `was ${escapeHtml(w.now)} kg${machine ? ' real' : ''}`}</small></span></label>`).join('')}</div>
+    ${e1rmOf(ex) ? `<p class="note">Worked out for each week's own reps and RPE. The e1RM (${escapeHtml(e1rmOf(ex))} kg) stays as it is, and you can go back to it in Edit.</p>` : ''}
     <div class="earned-buttons"><button class="btn btn-primary" onclick="useLift(${at})">Adjust</button><button class="btn btn-secondary" onclick="keepWeight(${at})">Not now</button></div>`;
 }
 
@@ -4035,20 +4131,24 @@ function exerciseName(name) {
   return base === 'Chest-supported Row' ? 'Chest Supported Row' : base;
 }
 const e1rmOf = (ex) => (ex.lift ? null : state.e1rms[exerciseName(ex.name)] ?? null);
-const weightOfLine = (ex, e1rm) => weightFromE1rm(e1rm, { percent: ex.percent, reps: parseInt(ex.sets, 10) ? parseInt(ex.reps, 10) : null, rpe: ex.rpe });
+const weightOfLine = (ex, e1rm, jump) => weightFromE1rm(e1rm, { percent: ex.percent, reps: parseInt(ex.sets, 10) ? parseInt(ex.reps, 10) : null, rpe: ex.rpe }, jump);
+
+// What an exercise's weights are rounded to. A machine with weights of its own gets the closest of those, so nothing is rounded before.
+const jumpOf = (ex) => (ex.lift ? null : state.jumps[exerciseName(ex.name)] ?? null);
+const roundingOf = (ex, jump = jumpOf(ex)) => (machineOf(ex)?.settings?.length ? STANDARD_JUMP : jump ?? STANDARD_JUMP);
 
 // The weight for a line without a target of its own: a back-off's share of the top set, or else from the e1RM.
-const suggestedWeight = (exercises, exIdx, e1rm = e1rmOf(exercises[exIdx])) =>
-  weightFromTop(exercises, exIdx, e1rm) ?? weightOfLine(exercises[exIdx], e1rm);
+const suggestedWeight = (exercises, exIdx, e1rm = e1rmOf(exercises[exIdx]), jump = roundingOf(exercises[exIdx])) =>
+  weightFromTop(exercises, exIdx, e1rm, jump) ?? weightOfLine(exercises[exIdx], e1rm, jump);
 
 // What a back-off's share of the top set comes to, from that top set's target. Always real weight.
-function weightFromTop(exercises, exIdx, e1rm) {
+function weightFromTop(exercises, exIdx, e1rm, jump) {
   const ex = exercises[exIdx];
   const part = percentOfTop(ex);
   if (part == null) return null;
   const top = exercises.findLast((e, i) => i < exIdx && exerciseName(e.name) === exerciseName(ex.name) && percentOfTop(e) == null);
-  const target = top && (top.targetKg ?? weightOfLine(top, e1rm) ?? noteRealTarget(top.note));
-  return target ? mround(target * part, 0.5) : null;
+  const target = top && (top.targetKg ?? weightOfLine(top, e1rm, jump) ?? noteRealTarget(top.note));
+  return target ? toJump(target * part, jump) : null;
 }
 
 // The same once the top set is done that day: { kg, top }, from its real weight. null before that, and for a back-off with a target of
@@ -4060,7 +4160,7 @@ function topLifted(week, dayIdx, exIdx) {
   if (part == null || ex.targetKg != null) return null;
   const top = exercises.findLastIndex((e, i) => i < exIdx && exerciseName(e.name) === exerciseName(ex.name) && percentOfTop(e) == null);
   const kg = top < 0 ? 0 : Number(loggedSets(getLogKey(week, dayIdx, top)).filter((s) => s.done).map(loggedRealKg).find((real) => Number(real) > 0) ?? 0);
-  return kg > 0 ? { kg: mround(kg * part, 0.5), top: kg } : null;
+  return kg > 0 ? { kg: toJump(kg * part, roundingOf(ex)), top: kg } : null;
 }
 
 // The target on a workout card, in real kg. A target of its own comes before a back-off's share of the top set, and
@@ -4122,7 +4222,7 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
       <div id="edit-machine"></div>
     </div>
     <label class="form-check ${ex.lift ? 'hidden' : ''}" id="edit-sides-group"><input type="checkbox" id="edit-sides" ${!isNew && isEachSide(ex) ? 'checked' : ''} /> Log left and right arm separately (all weeks)</label>
-    ${isNew ? '' : earningFieldHtml(ex, e1rm)}
+    ${isNew ? '' : jumpFieldHtml(ex) + earningFieldHtml(ex, e1rm)}
     <div class="form-group note-field" id="edit-note-group">
       <div class="note-field-head">
         <label for="edit-note">Note (equipment, etc.)</label>
@@ -4134,7 +4234,10 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
       <summary>More</summary>
       ${isNew ? '' : nameField}
       <div class="form-group ${ex.lift ? 'hidden' : ''}" id="edit-e1rm-group">
-        <label>e1RM, real kg (this exercise, all weeks)</label>
+        <div class="note-field-head">
+          <label for="edit-e1rm">e1RM, real kg (this exercise, all weeks)</label>
+          <button type="button" class="btn btn-secondary" id="edit-e1rm-calc" onclick="openFormCalc()">Calculate</button>
+        </div>
         <input type="text" inputmode="decimal" id="edit-e1rm" placeholder="—" value="${escapeHtml(e1rm ?? '')}" />
       </div>
       <div class="form-group ${percentOfTop(ex) != null || /back-?off/i.test(ex.name || '') ? '' : 'hidden'}" id="edit-top-group">
@@ -4167,14 +4270,81 @@ function exerciseFormFieldsHtml(ex, suggested = null) {
   `;
 }
 
+// ========== SMALLEST JUMP ==========
+const SMALL_PLATES_KG = PLATE_DENOMS_KG.filter((kg) => kg <= 5).reverse();
+const ownsPlate = (plate) => !!plate && (plate.unlimited || plate.count > 0);
+function ownedSmall({ platesKg }) {
+  return SMALL_PLATES_KG.filter((kg) => ownsPlate(platesKg[kg]));
+}
+
+// What the jump can be with these weights: one of them, or a pair. The current one stays, also without the weights for it.
+function jumpChoices(owned, current = null) {
+  const pairs = owned.map((kg) => kg * 2).filter((kg) => kg <= 5);
+  return [...new Set([...owned, ...pairs, ...(current ? [current] : [])])].sort((a, b) => a - b);
+}
+
+const jumpOptionsHtml = (owned, current) => `<option value="">Standard (rounds to ${STANDARD_JUMP} kg)</option>${jumpChoices(owned, current).map((kg) => `<option value="${kg}" ${kg === current ? 'selected' : ''}>${kg} kg</option>`).join('')}`;
+const ownedText = (owned) => `Weights you have: ${owned.length ? `${owned.join(', ')} kg` : 'none'}`;
+
+function jumpFieldHtml(ex) {
+  const owned = ownedSmall(state.plateSettings);
+  return `<div id="edit-jump-group" class="form-group ${ex.lift ? 'hidden' : ''}">
+      <label for="edit-jump">Smallest jump (all weeks)</label>
+      <select id="edit-jump" onchange="showJump()">${jumpOptionsHtml(owned, jumpOf(ex))}</select>
+      <details class="jump-plates">
+        <summary id="edit-owned-text">${ownedText(owned)}</summary>
+        <div class="jump-plates-list" id="edit-owned">${SMALL_PLATES_KG.map((kg) => `<label class="form-check"><input type="checkbox" value="${kg}" ${owned.includes(kg) ? 'checked' : ''} onchange="showOwned()" /> ${kg} kg</label>`).join('')}</div>
+        <p class="note">For every exercise, and for the plate calculator. A pair counts too: with 1 kg you can also choose 2.</p>
+      </details>
+    </div>`;
+}
+
+const ownedInForm = () => [...document.querySelectorAll('#edit-owned input:checked')].map((el) => Number(el.value));
+const jumpInForm = () => Number(document.getElementById('edit-jump')?.value) || null;
+
+function showOwned() {
+  document.getElementById('edit-owned-text').textContent = ownedText(ownedInForm());
+  document.getElementById('edit-jump').innerHTML = jumpOptionsHtml(ownedInForm(), jumpInForm());
+}
+
+// The weight in grey and the step follow the jump, before it's saved.
+function showJump() {
+  document.getElementById('edit-step').placeholder = jumpInForm() ?? state.editing.defaultStep ?? 1;
+  document.getElementById('edit-e1rm').dispatchEvent(new Event('input'));
+}
+
+// Saved by themselves, only when they change.
+function saveJump(name, jump) {
+  const key = exerciseName(name);
+  if ((state.jumps[key] ?? null) === jump) return;
+  const { [key]: _, ...others } = state.jumps;
+  state.jumps = jump ? { ...others, [key]: jump } : others;
+  window.Firebase.saveProfileData(state.user.uid, state.profileId, { jumps: state.jumps }, { waitForServer: false });
+}
+
+function saveOwned() {
+  const changed = [...document.querySelectorAll('#edit-owned input')].filter((el) => el.checked !== el.defaultChecked);
+  if (!changed.length) return;
+  changed.forEach((el) => { state.plateSettings.platesKg[el.value] = { count: 0, unlimited: el.checked }; });
+  saveState();
+}
+
+// How much to add only matters when something is suggested.
+function showEarningStep(keeps = false) {
+  const on = ['edit-earning', 'edit-whole'].some((id) => document.getElementById(id).checked);
+  document.getElementById('edit-earning-more').classList.toggle('hidden', keeps || !on);
+}
+
 function earningFieldHtml(ex, e1rm) {
-  const { on = false, step = null } = state.earning[exerciseName(ex.name)] || {};
+  const { on = false, step = null, whole = false } = state.earning[exerciseName(ex.name)] || {};
   return `<div id="edit-earning-group" class="${ex.lift ? 'hidden' : ''}">
-      <label class="form-check" id="edit-earning-label"><input type="checkbox" id="edit-earning" ${on ? 'checked' : ''} onchange="document.getElementById('edit-earning-more').classList.toggle('hidden', !this.checked)" /> Suggest more weight when every set earns it (all weeks)</label>
-      <div id="edit-earning-more" class="${on ? '' : 'hidden'}">
+      <label class="form-check" id="edit-earning-label"><input type="checkbox" id="edit-earning" ${on ? 'checked' : ''} onchange="showEarningStep()" /> Suggest more weight when every set earns it (all weeks)</label>
+      <label class="form-check" id="edit-whole-label"><input type="checkbox" id="edit-whole" ${whole ? 'checked' : ''} onchange="showEarningStep()" /> Look at all sets, not just the first (all weeks)</label>
+      <div id="edit-earning-more" class="${on || whole ? '' : 'hidden'}">
+        <p class="note form-group">All sets: once every planned set is done, the card suggests more weight, less or the same.</p>
         <div class="form-group">
           <label for="edit-step">How much to add, real kg</label>
-          <input type="text" inputmode="decimal" id="edit-step" placeholder="1" value="${step ?? ''}" />
+          <input type="text" inputmode="decimal" id="edit-step" placeholder="${jumpOf(ex) ?? 1}" value="${step ?? ''}" />
           ${e1rm ? `<p class="note">The e1RM (${escapeHtml(e1rm)} kg) gives this exercise its weights now. A week you raise gets a weight of its own instead. The e1RM is kept, so you can go back to it here.</p>` : ''}
         </div>
       </div>
@@ -4208,7 +4378,7 @@ function wireExerciseFormFieldListeners() {
     document.getElementById('edit-tracked-group').classList.toggle('hidden', !!e.target.value);
     document.getElementById('edit-e1rm-group').classList.toggle('hidden', !!e.target.value);
     document.getElementById('edit-machine-group').classList.toggle('hidden', !!e.target.value);
-    document.getElementById('edit-earning-group')?.classList.toggle('hidden', !!e.target.value);
+    ['edit-earning-group', 'edit-jump-group'].forEach((id) => document.getElementById(id)?.classList.toggle('hidden', !!e.target.value));
     if (e.target.value) document.getElementById('edit-tracked-new-group').classList.add('hidden');
   });
 }
@@ -4258,7 +4428,7 @@ function openEditModal(week, dayIdx, exIdx) {
   // The weight it comes to shows in the target field, where a weight from the note gives way to it.
   document.getElementById('edit-e1rm').addEventListener('input', (e) => {
     const target = document.getElementById('edit-target');
-    const suggested = suggestedWeight(exercises, exIdx, parseFloat(e.target.value.replace(',', '.')) || null);
+    const suggested = suggestedWeight(exercises, exIdx, parseFloat(e.target.value.replace(',', '.')) || null, roundingOf(ex, jumpInForm()));
     target.placeholder = suggested ?? '—';
     if (suggested != null && ex.targetKg == null && Number(target.value) === noteRealTarget(ex.note)) target.value = '';
     showMachineWeight();
@@ -4299,7 +4469,8 @@ async function showProgressionInForm(editing) {
     if (!target.value && found.group.targetKg != null) target.value = found.group.targetKg;
     showMachineWeight();
     if (found.group.kind === 'backoff') document.getElementById('edit-top-group').classList.remove('hidden');
-    document.getElementById('edit-step').placeholder = defaultStep(found.scheme.rules);
+    editing.defaultStep = defaultStep(found.scheme.rules);
+    document.getElementById('edit-step').placeholder = jumpInForm() ?? editing.defaultStep;
     const again = workouts.repeatWeek(state, PROGRAM, schemes, [week, dayIdx, exIdx]);
     const undo = lastRepeat?.profileId === state.profileId && lastRepeat.undo.id === found.exercise.id;
     document.getElementById('edit-repeat').innerHTML = `
@@ -4310,7 +4481,8 @@ async function showProgressionInForm(editing) {
       const keeps = keepsWeight(scheme);
       const text = document.getElementById('edit-keeps');
       document.getElementById('edit-earning-label').classList.toggle('hidden', keeps);
-      document.getElementById('edit-earning-more').classList.toggle('hidden', keeps || !document.getElementById('edit-earning').checked);
+      document.getElementById('edit-whole-label').classList.toggle('hidden', keeps);
+      showEarningStep(keeps);
       text.classList.toggle('hidden', !keeps);
       text.textContent = keeps ? `${scheme.name} keeps the weight the same (${METHODS[scheme.method]}), so more weight is never suggested. That's its Method on the board.` : '';
     };
@@ -4658,7 +4830,11 @@ function saveModalExercise() {
 
   if (mode === 'edit' && ['sets', 'reps'].some((f) => String(newEx[f] ?? '') !== String(old[f] ?? ''))) writeOutSets(getLogKey(week, dayIdx, exIdx));
   if (!lift) saveE1rm(name, decimal('edit-e1rm'), mode);
-  if (!lift && mode === 'edit') saveEarning(name, !!document.getElementById('edit-earning').checked, decimal('edit-step'));
+  if (!lift && mode === 'edit') {
+    saveJump(name, jumpInForm());
+    saveOwned();
+  }
+  if (!lift && mode === 'edit') saveEarning(name, !!document.getElementById('edit-earning').checked, !!document.getElementById('edit-whole').checked, decimal('edit-step'));
   if (!lift && state.editing.machinePicked) chooseMachine(name, state.editing.machineId);
   const sides = document.getElementById('edit-sides');
   const lostByRename = mode === 'edit' && name !== old.name && sides.checked && !isEachSide(newEx);
@@ -4689,12 +4865,12 @@ function saveE1rm(name, value, mode) {
 }
 
 // Saved by itself, only when it changes. Turning it off keeps the step and what's needed to go back.
-function saveEarning(name, on, value) {
+function saveEarning(name, on, whole, value) {
   const key = exerciseName(name);
   const before = state.earning[key];
   const step = value > 0 ? Math.min(value, 50) : null;
-  if (on === !!before?.on && step === (before?.step ?? null)) return;
-  state.earning = { ...state.earning, [key]: { raised: {}, ...before, on, step } };
+  if (on === !!before?.on && whole === !!before?.whole && step === (before?.step ?? null)) return;
+  state.earning = { ...state.earning, [key]: { raised: {}, ...before, on, whole, step } };
   window.Firebase.saveProfileData(state.user.uid, state.profileId, { earning: state.earning }, { waitForServer: false });
 }
 

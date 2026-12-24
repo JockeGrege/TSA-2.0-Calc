@@ -9,7 +9,7 @@ import { cleanMachine } from './machines.js';
 export const FILE_VERSION = 2; // 1: without links, machines, boardLayout and library
 
 // Everything of a profile that goes in the file. Left out on purpose: the share link, hidden, and the board's undo.
-export const PROFILE_FIELDS = ['maxes', 'rounding', 'customExercises', 'e1rms', 'logs', 'plateSettings', 'trackedLifts', 'trackSbd', 'weekTitles', 'links', 'machines', 'earning', 'boardLayout'];
+export const PROFILE_FIELDS = ['maxes', 'rounding', 'customExercises', 'e1rms', 'logs', 'plateSettings', 'trackedLifts', 'trackSbd', 'weekTitles', 'links', 'machines', 'earning', 'jumps', 'boardLayout'];
 
 const without = (object, ...fields) => Object.fromEntries(Object.entries(object).filter(([name]) => !fields.includes(name)));
 const pick = (object, ids) => Object.fromEntries([...ids].filter((id) => object?.[id] !== undefined).map((id) => [id, object[id]]));
