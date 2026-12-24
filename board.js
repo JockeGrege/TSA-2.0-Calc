@@ -1,10 +1,10 @@
-// The board: a full-screen map of a profile's exercises and the progression schemes they follow. Website only;
-// app.js loads this file when the board is opened.
+// The board: a full-screen map of a profile's exercises and the progression schemes they follow. app.js loads this file
+// when the board is opened. On a phone it has the same functions, with a menu for the buttons and the details from below.
 import {
   BLOCK_WEEKS, blockWeeks, copyScheme, defaultStep, describeGroup, escapeHtml as esc, keepsWeight, METHODS, nameInList, newScheme, originalLibrary, parseNote, parseNumber, resolveProfile, ruleText, splitName, testGroup
 } from './library.js';
 import { adoptScheme, changesHtml, connectExercises, loggedText, planWorkouts, renameExercise, repeatHtml, repeatWeek, setTarget, undoRepeat, undoWorkouts } from './workouts.js';
-import { closeEditor, openEditor, selectName, showWaiting } from './scheme-editor.js';
+import { closeEditor, closeList, openEditor, phone, selectName, showList, showWaiting } from './scheme-editor.js';
 
 const CARD_W = 250;
 const CARD_H = { exercise: 64, scheme: 104 };
@@ -18,6 +18,7 @@ const HEAD_H = 56;         // a block's title and the space below it
 const TITLE_H = 34;
 const GRID = { col: CARD_W + ARROW_W, row: 124 }; // what Organize lines the cards up with
 const ZOOM = { min: 0.25, max: 1.75 };
+const PHONE_MIN_ZOOM = 0.1; // or a whole board doesn't fit
 
 const BLOCKS = [
   { id: 'armwrestling', title: 'Armwrestling' },
@@ -38,6 +39,7 @@ const SYMBOLS = [
   ['#ffab6b', '<path d="m8 .8 2.1 4.7 5.1.5-3.9 3.4 1.2 5L8 11.8l-4.5 2.6 1.2-5L.8 6l5.1-.5z"/>'],
   ['#d7b8ff', '<path d="M4.3 1.5h7.4L15.4 8l-3.7 6.5H4.3L.6 8z"/>']
 ];
+const MORE = '<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>';
 const LOCK = '<svg class="board-lock" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" role="img" aria-label="Can\'t be changed"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
 
 // The board's own stylesheet comes with it, and is in place before the board is first shown.
@@ -47,6 +49,10 @@ if (typeof document !== 'undefined') {
     document.head.appendChild(link);
   });
 }
+
+// On a narrow screen the details come from below, over part of the board. phone: any small screen, also on its side.
+const sheet = globalThis.matchMedia?.('(max-width: 699px)') ?? { matches: false };
+const touchFirst = globalThis.matchMedia?.('(pointer: coarse)') ?? { matches: false };
 
 let root = null;
 let app = null;            // what app.js passed to open()
@@ -60,6 +66,8 @@ let drafts = new Map();    // worked-out scheme's id -> the id it gets once it's
 let layoutTimer = null;
 let selected = null;       // what the panel shows: a card's id or 'colors'
 let chosen = new Set();    // the selected cards
+let picking = false;       // touch: each tap adds a card to the selection or takes it out
+let touching = false;      // the board was last touched with a finger, not a mouse
 let connecting = null;     // { ids, sticky }: an arrow being dragged to another scheme, for these exercises
 let view = { x: 0, y: 0, zoom: 1 };
 let profileId = null;
@@ -117,9 +125,24 @@ export function close() {
   root.querySelectorAll('dialog').forEach((d) => d.close());
   editing = null;
   page = null;
+  fitToKeyboard();
   root.classList.add('hidden');
   document.body.classList.remove('board-open');
   loads++;
+}
+
+// The phone's back button closes what's on top of the page first. Returns false if there's nothing, so it leaves the page.
+export function back() {
+  if (!root || !phone.matches) return false;
+  const dialog = root.querySelector('dialog[open]');
+  if (dialog) dialog.close();
+  else if (closeTools()) return true;
+  else if (page === 'scheme') return closeList();
+  else if (menuItems) closeMenu();
+  else if (connecting) stopConnecting();
+  else if (picking || selected) select(null);
+  else return false;
+  return true;
 }
 
 // Two pages: the board, and the progressions on top of it. app.js calls this when its view changes, so the browser's
@@ -157,6 +180,7 @@ function openProgressions(id = null) {
 // A worked-out scheme is opened under the id it will have once something is changed; until then nothing is saved.
 function showEditor() {
   const schemes = allSchemes();
+  const none = editing === null;
   const scheme = schemes.find((s) => s.id === editing || drafts.get(s.id) === editing) || schemes[0];
   const isDraft = !isOwn(scheme.id) && !isOriginal(scheme);
   editing = isDraft ? draftId(scheme) : scheme.id;
@@ -193,6 +217,7 @@ function showEditor() {
     confirmDelete: askToDelete,
     onBack: () => app.onClose()
   });
+  if (none) showList(); // on a phone, where the list isn't beside the editor
 }
 
 function removeScheme(gone) {
@@ -526,7 +551,7 @@ function setFilter(value) {
   root.querySelector('#board-show').value = show;
   if (!profile) return;
   refresh();
-  fit();
+  showStart();
 }
 
 // Selects a card and brings it into view, also if the filter hides it.
@@ -603,7 +628,7 @@ async function load(id) {
   setMessage('');
   profile = data;
   refresh();
-  fit();
+  showStart();
 }
 
 // Builds the cards again, after a profile was loaded or a scheme changed.
@@ -784,8 +809,9 @@ function build() {
       <button id="board-close" class="btn-icon" aria-label="Close the board" title="Close"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button>
       <h1>Board</h1>
       <label class="board-field"><span>Profile</span><select id="board-profile"></select></label>
-      <label class="board-field board-field-search"><span class="board-sr">Search</span><input id="board-search" type="search" placeholder="Search exercises and schemes" autocomplete="off" /></label>
+      <label class="board-field board-field-search"><span class="board-sr">Search</span><input id="board-search" type="search" enterkeyhint="search" placeholder="Search exercises and schemes" autocomplete="off" /></label>
       <label class="board-field"><span>Show</span><select id="board-show">${FILTERS.map(([id, name]) => `<option value="${id}">${name}</option>`).join('')}</select></label>
+      <button class="btn-icon board-more" data-more aria-label="More" aria-expanded="false">${MORE}</button>
       <div class="board-tools">
         <button class="btn btn-primary" data-tool="progressions">Progressions</button>
         <button class="btn btn-secondary" data-tool="machines" title="What the number on a machine is in real weight">Machines</button>
@@ -804,7 +830,7 @@ function build() {
     <div class="board-body">
       <div id="board-canvas" class="board-canvas"><div id="board-world" class="board-world"></div></div>
       <button id="board-legend" class="board-legend" title="Change the colours"></button>
-      <p id="board-hint" class="board-hint"></p>
+      <div id="board-hint" class="board-hint" role="status"></div>
       <div id="board-menu" class="board-menu hidden" role="menu"></div>
       <p id="board-message" class="board-message hidden" role="status"></p>
       <aside id="board-panel" class="board-panel hidden" aria-label="Details"></aside>
@@ -828,12 +854,28 @@ function build() {
       profile.boardLayout = null;
       layoutChanged(null);
       refresh();
-      fit();
+      showStart();
     }
   });
+  // On a phone the buttons are a menu, here and on the Progressions page.
+  root.addEventListener('click', (e) => {
+    const more = e.target.closest('[data-more]');
+    if (!more) { if (e.target.closest('.board-tools button')) closeTools(); return; }
+    const open = more.nextElementSibling.classList.toggle('is-open');
+    more.setAttribute('aria-expanded', open);
+  });
+  on('#board-hint', 'click', (e) => {
+    const action = e.target.dataset.hint;
+    if (action === 'cancel') stopConnecting();
+    if (action === 'done') select(null);
+    if (action === 'connect') startConnecting(exercisesAmong([...chosen]), true);
+  });
+  wireSheet(root.querySelector('#board-panel'));
+  window.visualViewport?.addEventListener('resize', fitToKeyboard);
+  window.visualViewport?.addEventListener('scroll', fitToKeyboard);
   on('#board-legend', 'click', () => { if (graph) select('colors'); });
   on('#board-search', 'input', applyEmphasis);
-  on('#board-search', 'keydown', (e) => { if (e.key === 'Enter') centreOnMatches(); });
+  on('#board-search', 'keydown', (e) => { if (e.key !== 'Enter') return; if (touchFirst.matches) e.target.blur(); centreOnMatches(); });
   on('.board-zoom', 'click', (e) => {
     const action = e.target.dataset.zoom;
     if (action === 'fit') fit();
@@ -895,6 +937,8 @@ function build() {
     closeMenu();
     run();
   });
+  // The menu opens under a finger that's still held: the browser would select its text or open a menu of its own.
+  on('#board-menu', 'contextmenu', (e) => { if (touching) e.preventDefault(); });
   on('#board-menu', 'keydown', (e) => {
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (!step) return;
@@ -902,7 +946,7 @@ function build() {
     const items = [...e.currentTarget.children];
     items.at((items.indexOf(document.activeElement) + step) % items.length).focus();
   });
-  document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#board-menu')) closeMenu(); }, true);
+  document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#board-menu')) closeMenu(); if (!e.target.closest('.board-tools, [data-more]')) closeTools(); }, true);
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || page !== 'board' || root.querySelector('dialog[open]')) return;
     if (menuItems) closeMenu();
@@ -911,6 +955,66 @@ function build() {
   });
   window.addEventListener('pagehide', remember);
   wireCanvas(root.querySelector('#board-canvas'));
+}
+
+function closeTools() {
+  const open = root.querySelector('.board-tools.is-open');
+  open?.classList.remove('is-open');
+  open?.previousElementSibling.setAttribute('aria-expanded', false);
+  return !!open;
+}
+
+// A phone's keyboard makes the page smaller (in the app) or covers part of it (in a browser): then the board gets the part
+// that's left. Either way, the field that's typed in stays in sight.
+let roomBefore = Infinity;
+function fitToKeyboard() {
+  const { height, offsetTop, scale } = window.visualViewport ?? {};
+  const covered = page !== null && scale < 1.01 && window.innerHeight - height > 120;
+  root.style.height = covered ? `${height}px` : '';
+  root.style.top = covered ? `${offsetTop}px` : '';
+  const field = document.activeElement;
+  if (height < roomBefore - 60 && field?.matches('input, textarea') && field.closest('.board-panel, .scheme-body')) field.scrollIntoView({ block: 'center' });
+  roomBefore = height;
+}
+
+// The details on a phone: their head is dragged up for the whole screen and down to close. A tap does the same.
+function setSheet(full) {
+  const panel = root.querySelector('#board-panel');
+  panel.style.height = '';
+  panel.classList.toggle('is-full', full);
+  if (!full && graph?.positions[selected]) keepInView(selected);
+}
+
+function wireSheet(panel) {
+  let pull = null; // { y, height, moved }
+  const headOf = (e) => sheet.matches && !e.target.closest('button') && e.target.closest('.board-panel-head');
+  panel.addEventListener('pointerdown', (e) => {
+    if (!headOf(e)) return;
+    leaveNote();
+    pull = { y: e.clientY, height: panel.offsetHeight, moved: false };
+    panel.setPointerCapture(e.pointerId);
+  });
+  panel.addEventListener('pointermove', (e) => {
+    if (!pull || (!pull.moved && Math.abs(e.clientY - pull.y) < 6)) return;
+    pull.moved = true;
+    panel.style.height = `${Math.max(0, pull.height + pull.y - e.clientY)}px`;
+  });
+  const release = (e) => {
+    if (!pull) return;
+    const { moved, y } = pull;
+    pull = null;
+    const part = panel.offsetHeight / panel.parentElement.clientHeight;
+    const wasFull = panel.classList.contains('is-full');
+    if (!moved) setSheet(e.type === 'pointerup' && !wasFull);
+    else if (e.clientY > y && part < 0.35) select(null);
+    else setSheet(e.clientY < y ? part > 0.6 : part > 0.85);
+  };
+  panel.addEventListener('pointerup', release);
+  panel.addEventListener('pointercancel', release);
+  // Room to type, above the keyboard.
+  panel.addEventListener('focusin', (e) => {
+    if (sheet.matches && e.target.matches('input:not([type="checkbox"]), textarea')) setSheet(true);
+  });
 }
 
 function setMessage(text) {
@@ -1060,9 +1164,31 @@ function centreOnMatches() {
 // Selects one card and shows its details, or nothing.
 function select(id) {
   selected = id;
+  picking = false;
   chosen = new Set(graph?.positions[id] ? [id] : []);
   applyEmphasis();
   drawPanel();
+  showHint();
+  if (sheet.matches && graph?.positions[id]) keepInView(id);
+}
+
+// Selects a card without its details, which would cover it on a phone.
+function mark(id) {
+  selected = null;
+  chosen = new Set([id]);
+  applyEmphasis();
+  drawPanel();
+  showHint();
+}
+
+// Selecting by touch: from now on each tap adds a card or takes it out, until Done.
+function pick(ids) {
+  picking = true;
+  selected = null;
+  chosen = new Set(ids);
+  applyEmphasis();
+  drawPanel();
+  showHint();
 }
 
 // Selects several cards. Details are for one at a time.
@@ -1081,6 +1207,7 @@ function leaveNote() {
 
 function clearSelection() {
   selected = null;
+  picking = false;
   chosen = new Set();
 }
 
@@ -1092,12 +1219,21 @@ function organizeAll() {
 }
 
 function showHint() {
-  root.querySelector('#board-hint').textContent = connecting
-    ? 'Click the progression to connect to. Esc cancels.'
-    : 'Drag to select. Hold Space, or use the middle mouse button, to move around.';
+  const hint = root.querySelector('#board-hint');
+  const button = (action, label) => `<button class="btn btn-secondary" data-hint="${action}">${label}</button>`;
+  hint.classList.toggle('is-picking', picking && !connecting);
+  if (connecting) {
+    hint.innerHTML = touchFirst.matches || touching
+      ? `<span>${connecting.sticky ? 'Tap the progression to connect to' : 'Let go on a progression'}</span>${connecting.sticky ? button('cancel', 'Cancel') : ''}`
+      : 'Click the progression to connect to. Esc cancels.';
+  } else if (picking) {
+    hint.innerHTML = `<span>${chosen.size ? `${chosen.size} selected` : 'Tap cards to select them'}</span>${exercisesAmong([...chosen]).length ? button('connect', 'Connect') : ''}${button('done', 'Done')}`;
+  } else {
+    hint.textContent = touchFirst.matches ? 'Hold a card or the background for more. Pinch to zoom.' : 'Drag to select. Hold Space, or use the middle mouse button, to move around.';
+  }
 }
 
-// ========== RIGHT-CLICK MENU ==========
+// ========== RIGHT-CLICK MENU, OR HOLDING A FINGER STILL ==========
 let menuItems = null;
 function openMenu(x, y, items) {
   const menu = root.querySelector('#board-menu');
@@ -1105,8 +1241,8 @@ function openMenu(x, y, items) {
   menu.innerHTML = menuItems.map((item, i) => `<button role="menuitem" data-item="${i}">${esc(item.label)}</button>`).join('');
   menu.classList.remove('hidden');
   const area = root.querySelector('.board-body').getBoundingClientRect();
-  menu.style.left = `${Math.min(x - area.left, area.width - menu.offsetWidth - 8)}px`;
-  menu.style.top = `${Math.min(y - area.top, area.height - menu.offsetHeight - 8)}px`;
+  menu.style.left = `${Math.max(8, Math.min(x - area.left, area.width - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y - area.top, area.height - menu.offsetHeight - 8))}px`;
   menu.firstElementChild.focus({ preventScroll: true });
 }
 
@@ -1120,10 +1256,13 @@ function menuFor(id, point) {
   if (!id) {
     return [
       { label: 'New progression', run: () => createScheme({ x: point.x, y: point.y }) },
+      touching && { label: 'Select cards', run: () => pick([...chosen]) },
       { label: 'Organize', run: organizeAll },
       { label: 'Show everything', run: fit }
     ];
   }
+  // With a mouse: Shift or Ctrl and a click.
+  const more = touching && !picking && { label: 'Select more cards', run: () => pick([...chosen]) };
   const scheme = graph.schemes.find((s) => s.id === id);
   if (scheme) {
     const original = isOriginal(scheme);
@@ -1132,7 +1271,8 @@ function menuFor(id, point) {
       { label: 'Copy and edit', run: () => copyAndEdit(scheme) },
       !original && { label: scheme.locked ? 'Unlock' : 'Lock', run: () => toggleLock(scheme) },
       isOwn(id) && (scheme.archived || scheme.unused) && { label: scheme.archived ? 'Bring back from the archive' : 'Archive', run: () => setArchived(id, !scheme.archived) },
-      isOwn(id) && !scheme.locked && { label: 'Delete', run: () => deleteFromBoard(id) }
+      isOwn(id) && !scheme.locked && { label: 'Delete', run: () => deleteFromBoard(id) },
+      more
     ];
   }
   const ids = exercisesAmong(chosen.has(id) ? [...chosen] : [id]);
@@ -1142,7 +1282,8 @@ function menuFor(id, point) {
     ids.some(differs) && { label: "Back to the program's progression", run: () => connect(ids, null) },
     !several && schemeOf(id) && { label: 'Open its progression', run: () => openProgressions(schemeOf(id).id) },
     !several && !isOriginal(graph.exercises.find((e) => e.id === id)) && { label: 'Rename', run: () => { select(id); root.querySelector('[data-setting="name"]').select(); } },
-    !several && { label: 'Edit note', run: () => { select(id); root.querySelector('[data-note]').focus(); } }
+    !several && { label: 'Edit note', run: () => { select(id); root.querySelector('[data-note]').focus(); } },
+    more
   ];
 }
 
@@ -1151,14 +1292,15 @@ const exercisesAmong = (ids) => ids.filter((id) => graph.links.some((l) => l.exe
 
 // The exercises' arrows follow the mouse. sticky: until a click, instead of until the mouse button is released.
 function startConnecting(ids, sticky) {
+  if (phone.matches && selected) mark(selected); // the details would cover what to connect to
   connecting = { ids, sticky };
   root.querySelector('#board-canvas').classList.add('is-connecting');
   root.querySelectorAll('.board-arrow').forEach((el) => el.classList.toggle('is-held', ids.includes(el.dataset.from)));
   showHint();
 }
 
-function stopConnecting() {
-  if (!connecting) return;
+function stopConnecting(keepSticky = false) {
+  if (!connecting || (keepSticky && connecting.sticky)) return;
   connecting = null;
   root.querySelector('#board-canvas').classList.remove('is-connecting');
   root.querySelectorAll('.is-held, .is-target').forEach((el) => el.classList.remove('is-held', 'is-target'));
@@ -1197,6 +1339,7 @@ function drawPanel() {
   const exercise = selected && graph?.exercises.find((e) => e.id === selected);
   const scheme = selected && graph?.schemes.find((s) => s.id === selected);
   panel.classList.toggle('hidden', !exercise && !scheme && selected !== 'colors');
+  if (panel.classList.contains('hidden')) panel.classList.remove('is-full');
   if (selected === 'colors' && graph) { panel.innerHTML = colorSettings(); return; }
   if (!exercise && !scheme) { panel.innerHTML = ''; return; }
   const item = exercise || scheme;
@@ -1426,7 +1569,7 @@ function applyView() {
   root.querySelector('#board-zoom-value').textContent = `${Math.round(view.zoom * 100)}%`;
 }
 
-const clampZoom = (z) => Math.min(ZOOM.max, Math.max(ZOOM.min, z));
+const clampZoom = (z) => Math.min(ZOOM.max, Math.max(phone.matches ? PHONE_MIN_ZOOM : ZOOM.min, z));
 
 // Keeps the point under (px, py) in place; without one, the middle of the canvas.
 function zoomAt(factor, px, py) {
@@ -1441,8 +1584,8 @@ function zoomAt(factor, px, py) {
 
 function frame(box, maxZoom) {
   const { clientWidth, clientHeight } = root.querySelector('#board-canvas');
-  const margin = 40;
-  const height = clientHeight - 40; // the colour legend is at the bottom
+  const margin = phone.matches ? 14 : 40;
+  const height = clientHeight - (phone.matches ? 84 : 40); // the colour legend is at the bottom, on a phone below the hint
   const zoom = clampZoom(Math.min(maxZoom, (clientWidth - margin * 2) / box.w, (height - margin * 2) / box.h));
   view = { x: (clientWidth - box.w * zoom) / 2 - box.x * zoom, y: (height - box.h * zoom) / 2 - box.y * zoom, zoom };
   applyView();
@@ -1461,6 +1604,31 @@ function fit() {
   if (!shown.length) return;
   const titles = graph.blocks.filter((b) => shown.some((c) => c.category === b.id)).map((b) => `block:${b.id}`);
   frame(boxOf([...titles, ...shown.map((c) => c.id)]), 1);
+}
+
+// What to see first. A whole board is too small to read on a phone: there it's the top of the first group, as wide as fits.
+function showStart() {
+  const shown = graph && [...graph.exercises, ...graph.schemes].filter((c) => !graph.hidden.has(c.id));
+  if (!phone.matches || !shown?.length) { fit(); return; }
+  const corners = graph.blocks.filter((b) => shown.some((c) => c.category === b.id)).map((b) => graph.positions[`block:${b.id}`]);
+  const first = corners.reduce((a, b) => (b.y < a.y || (b.y === a.y && b.x < a.x) ? b : a));
+  const { clientWidth } = root.querySelector('#board-canvas');
+  const zoom = clampZoom(Math.min(0.9, (clientWidth - 24) / PAIR_W));
+  view = { x: 12 - first.x * zoom, y: 12 - first.y * zoom, zoom };
+  applyView();
+}
+
+// Moves the view just enough to show a card, without zooming.
+function keepInView(id) {
+  const { clientWidth, clientHeight } = root.querySelector('#board-canvas');
+  const box = boxOf([id]);
+  const shift = (from, size, room) => (from + size > room - 12 ? Math.max(12 - from, room - 12 - from - size) : Math.max(0, 12 - from));
+  view = {
+    ...view,
+    x: view.x + shift(box.x * view.zoom + view.x, box.w * view.zoom, clientWidth),
+    y: view.y + shift(box.y * view.zoom + view.y, box.h * view.zoom, clientHeight)
+  };
+  applyView();
 }
 
 function centreOn(ids) {
@@ -1511,11 +1679,18 @@ function saveLayoutNow() {
   unsavedLayout = null;
 }
 
-// Left button: drag a card, an arrow, or a box around cards. Middle button, or Space held down: move the view. A finger
-// on the background moves the view too.
+// Mouse, left button: drag a card, an arrow, or a box around cards. Middle button, or Space held down: move the view.
+// Touch: a finger moves the view wherever it starts, since cards fill a small screen, and two fingers zoom. Holding a
+// finger still opens the menu; moving it from there drags what's under it, as the mouse does.
+const HOLD_MS = 450;
+const EDGE = 44;           // this close to the edge, a finger that drags something also moves the view
 function wireCanvas(canvas) {
-  let drag = null;       // { kind: 'cards' | 'arrow' | 'box' | 'pan', ... }
+  let drag = null;         // { kind: 'cards' | 'arrow' | 'box' | 'pan' | 'click', ... }
   let spaceDown = false;
+  const fingers = new Map(); // pointer id -> where it is, { clientX, clientY }
+  let pinch = null;
+  let holdTimer = null;
+  let gestureEnd = -Infinity; // a tap's click comes a moment after the finger is lifted; one that ends a gesture isn't a tap
   const pointOf = (e) => {
     const box = canvas.getBoundingClientRect();
     return { x: (e.clientX - box.left - view.x) / view.zoom, y: (e.clientY - box.top - view.y) / view.zoom };
@@ -1525,46 +1700,98 @@ function wireCanvas(canvas) {
   box.className = 'board-box hidden';
   canvas.appendChild(box);
 
+  // What dragging does from here: { kind, ... }. id: a card's or a group title's.
+  const dragOf = (id, arrow, e) => {
+    if (arrow) return { kind: 'arrow', exercise: arrow };
+    if (!id) return { kind: 'box', keep: picking || e.shiftKey || e.ctrlKey || e.metaKey ? [...chosen] : [] };
+    const ids = chosen.has(id) ? [...new Set([...chosen].flatMap(idsMovedWith))] : idsMovedWith(id);
+    return { kind: 'cards', ids, from: ids.map((i) => graph.positions[i]) };
+  };
+
   canvas.addEventListener('pointerdown', (e) => {
     if (!graph || e.button > 1) return;
-    const base = { pointer: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false };
+    touching = e.pointerType === 'touch';
     const id = e.target.closest('.board-world [data-id]')?.dataset.id;
-    const arrow = e.target.closest('.board-arrow-grip');
-    if (e.button === 1 || spaceDown || (e.pointerType === 'touch' && !id && !arrow)) {
+    const arrow = e.target.closest('.board-arrow-grip')?.dataset.from;
+    const base = { pointer: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false, point: pointOf(e) };
+    if (touching) {
+      if (!fingers.size) gestureEnd = -Infinity;
+      fingers.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+      if (fingers.size > 1) { startPinch(); return; }
+      drag = { ...base, kind: 'pan', view: { ...view }, id, arrow };
+      if (!connecting) holdTimer = setTimeout(hold, HOLD_MS);
+    } else if (e.button === 1 || spaceDown) {
       e.preventDefault();
       drag = { ...base, kind: 'pan', view: { ...view } };
     } else if (connecting) {
       drag = { ...base, kind: 'click' };
-    } else if (arrow) {
-      drag = { ...base, kind: 'arrow', exercise: arrow.dataset.from };
-    } else if (id) {
-      const ids = chosen.has(id) ? [...new Set([...chosen].flatMap(idsMovedWith))] : idsMovedWith(id);
-      drag = { ...base, kind: 'cards', ids, from: ids.map((i) => graph.positions[i]) };
     } else {
-      drag = { ...base, kind: 'box', point: pointOf(e), keep: e.shiftKey || e.ctrlKey || e.metaKey ? [...chosen] : [] };
+      drag = { ...base, ...dragOf(id, arrow, e) };
     }
   });
 
+  function hold() {
+    const { id, arrow, pointer } = drag;
+    const at = fingers.get(pointer);
+    const card = id?.startsWith('block:') ? null : id ?? arrow ?? null;
+    drag.held = true;
+    if (card && !chosen.has(card)) mark(card);
+    openMenu(at.clientX, at.clientY, menuFor(card, pointOf(at)));
+  }
+
+  function startPinch() {
+    clearTimeout(holdTimer);
+    closeMenu();
+    if (drag) finish(false);
+    drag = null;
+    const [a, b] = [...fingers.values()];
+    const area = canvas.getBoundingClientRect();
+    const middle = () => ({ x: (a.clientX + b.clientX) / 2 - area.left, y: (a.clientY + b.clientY) / 2 - area.top });
+    const distance = () => Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY));
+    pinch = { middle, distance, start: middle(), length: distance(), view: { ...view } };
+  }
+
   canvas.addEventListener('pointermove', (e) => {
-    if (connecting && graph) drawConnecting(e, pointOf(e));
-    if (!drag || e.pointerId !== drag.pointer || drag.kind === 'click') return;
-    const dx = e.clientX - drag.startX;
-    const dy = e.clientY - drag.startY;
+    const finger = fingers.get(e.pointerId);
+    if (finger) Object.assign(finger, { clientX: e.clientX, clientY: e.clientY });
+    if (pinch) {
+      const { start, length, view: before } = pinch;
+      const zoom = clampZoom(before.zoom * (pinch.distance() / length));
+      const now = pinch.middle();
+      view = { x: now.x - (start.x - before.x) * (zoom / before.zoom), y: now.y - (start.y - before.y) * (zoom / before.zoom), zoom };
+      applyView();
+      return;
+    }
+    if (connecting && graph && e.pointerType !== 'touch') drawConnecting(e, pointOf(e));
+    if (!drag || drag.over || e.pointerId !== drag.pointer || drag.kind === 'click') return;
     if (!drag.moved) {
-      if (Math.hypot(dx, dy) < 4) return;
+      if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < (finger ? 10 : 4)) return;
       drag.moved = true;
+      clearTimeout(holdTimer);
+      if (drag.held) {
+        closeMenu();
+        Object.assign(drag, dragOf(drag.id, drag.arrow, e));
+        requestAnimationFrame(moveAtEdge);
+      }
       canvas.setPointerCapture(drag.pointer);
       canvas.classList.toggle('is-panning', drag.kind === 'pan' || drag.kind === 'cards');
       if (drag.kind === 'arrow') startConnecting(chosen.has(drag.exercise) ? exercisesAmong([...chosen]) : [drag.exercise], false);
     }
-    if (drag.kind === 'cards') {
-      drag.ids.forEach((id, i) => moveTo(id, drag.from[i].x + dx / view.zoom, drag.from[i].y + dy / view.zoom));
-      redrawArrows(drag.ids);
-    } else if (drag.kind === 'pan') {
-      view = { ...view, x: drag.view.x + dx, y: drag.view.y + dy };
+    follow(e);
+  });
+
+  // Takes along what's being dragged. at: where the pointer is, { clientX, clientY }.
+  function follow(at) {
+    const p = pointOf(at);
+    if (drag.kind === 'pan') {
+      view = { ...view, x: drag.view.x + at.clientX - drag.startX, y: drag.view.y + at.clientY - drag.startY };
       applyView();
+    } else if (drag.kind === 'cards') {
+      drag.ids.forEach((id, i) => moveTo(id, drag.from[i].x + p.x - drag.point.x, drag.from[i].y + p.y - drag.point.y));
+      redrawArrows(drag.ids);
+    } else if (drag.kind === 'arrow') {
+      if (connecting) drawConnecting(at, p);
     } else if (drag.kind === 'box') {
-      const p = pointOf(e);
       const area = { x: Math.min(p.x, drag.point.x), y: Math.min(p.y, drag.point.y), w: Math.abs(p.x - drag.point.x), h: Math.abs(p.y - drag.point.y) };
       Object.assign(box.style, { left: `${area.x * view.zoom + view.x}px`, top: `${area.y * view.zoom + view.y}px`, width: `${area.w * view.zoom}px`, height: `${area.h * view.zoom}px` });
       box.classList.remove('hidden');
@@ -1573,33 +1800,74 @@ function wireCanvas(canvas) {
       selected = null;
       applyEmphasis();
     }
-  });
+  }
 
-  const end = (e) => {
+  // Little of the board fits on a phone, so a finger that drags something to the edge moves the view on.
+  function moveAtEdge() {
+    const at = drag?.held && drag.moved && !drag.over && fingers.get(drag.pointer);
+    if (!at) return;
+    const area = canvas.getBoundingClientRect();
+    const step = (value, low, high) => (value < low + EDGE ? Math.min(1, (low + EDGE - value) / EDGE) : value > high - EDGE ? -Math.min(1, (value - high + EDGE) / EDGE) : 0) * 9;
+    const x = step(at.clientX, area.left, area.right);
+    const y = step(at.clientY, area.top, area.bottom);
+    if (x || y) {
+      view = { ...view, x: view.x + x, y: view.y + y };
+      applyView();
+      follow(at);
+    }
+    requestAnimationFrame(moveAtEdge);
+  }
+
+  // done: the pointer was lifted where the person wanted it. Otherwise it was interrupted.
+  function finish(done, e) {
     canvas.classList.remove('is-panning');
     box.classList.add('hidden');
-    if (drag?.moved && e.type === 'pointerup') {
-      if (drag.kind === 'cards') layoutChanged();
-      if (drag.kind === 'box') selectMany([...chosen]);
-      if (drag.kind === 'arrow' && connecting) finishConnecting(e);
-    } else if (drag?.moved) {
-      if (drag.kind === 'cards') layoutChanged();
-      stopConnecting();
+    if (!drag?.moved) return;
+    if (drag.kind === 'cards') layoutChanged();
+    if (!done) stopConnecting(drag.kind !== 'arrow');
+    else if (drag.kind === 'arrow' && connecting) finishConnecting(e);
+    else if (drag.kind === 'box') {
+      if (drag.held) pick([...chosen]);
+      else selectMany([...chosen]);
     }
-    setTimeout(() => { drag = null; }); // after the click that follows, which must know this was a drag
+  }
+
+  const end = (e) => {
+    clearTimeout(holdTimer);
+    fingers.delete(e.pointerId);
+    if (pinch) {
+      gestureEnd = performance.now();
+      if (fingers.size > 1) { startPinch(); return; }
+      pinch = null;
+      // The finger that's left goes on moving the view.
+      const [left] = fingers;
+      drag = left ? { pointer: left[0], startX: left[1].clientX, startY: left[1].clientY, moved: true, kind: 'pan', view: { ...view } } : null;
+      return;
+    }
+    if (!drag || e.pointerId !== drag.pointer) return;
+    if (drag.moved || drag.held) gestureEnd = performance.now();
+    finish(e.type === 'pointerup', e);
+    const ended = drag;
+    ended.over = true;
+    setTimeout(() => { if (drag === ended) drag = null; }); // after the click that follows, which must know this was a drag
   };
   canvas.addEventListener('pointerup', end);
   canvas.addEventListener('pointercancel', end);
   canvas.addEventListener('click', (e) => {
-    if (drag?.moved || !graph) return;
-    if (connecting) { finishConnecting(e); return; }
+    if (drag?.moved || !graph || (touching && performance.now() - gestureEnd < 400)) return;
+    if (connecting) {
+      if (!touching || schemeAt(e)) finishConnecting(e); // a tap that misses doesn't cancel: there's a button for that
+      return;
+    }
     const id = e.target.closest('.board-card')?.dataset.id ?? e.target.closest('.board-arrow-grip')?.dataset.from ?? null;
+    if (picking) { if (id) pick(chosen.has(id) ? [...chosen].filter((x) => x !== id) : [...chosen, id]); return; }
     if (id && (e.shiftKey || e.ctrlKey || e.metaKey)) selectMany(chosen.has(id) ? [...chosen].filter((x) => x !== id) : [...chosen, id]);
     else select(id);
   });
   canvas.addEventListener('contextmenu', (e) => {
     if (!graph) return;
     e.preventDefault();
+    if (e.pointerType === 'touch' || drag?.id !== undefined || fingers.size) return; // hold() does that
     stopConnecting();
     const id = e.target.closest('.board-card')?.dataset.id ?? e.target.closest('.board-arrow-grip')?.dataset.from ?? null;
     if (id && !chosen.has(id)) select(id);
